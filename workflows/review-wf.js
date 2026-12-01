@@ -25,8 +25,9 @@ export const meta = {
 // It returns the round ready to post as `review`:
 //   { event: 'COMMENT'|'PENDING', commit: pr.head, body, comments: [{ path, line (0 = file-level), body }],
 //     replies: [{ thread, body }], resolve: [thread id], unresolve: [thread id] }
-// Threads the user starts are findings: severity from the emoji they open with (🔴 without one), answered by the
-// verifier and counted towards the verdict. Threads anyone else starts are context only.
+// Threads the user starts are findings: severity from the emoji they open with, or without one the severity the
+// verifier gives it (🟠 until it has), answered by the verifier from round 1 and counted towards the verdict. Threads
+// anyone else starts are context only.
 // plus the structured result: status ('reviewed', 'no_change' or 'failed'), verdict (only when reviewed: 'needs_work',
 // 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open, needs_human, codex, output_tokens.
 //
@@ -35,7 +36,10 @@ export const meta = {
 // review-output.schema.json), Apache-2.0.
 
 const GOAL = "The review exists to keep defects out and to stop the codebase getting worse. A defect is anything that makes the change wrong: a bug, a security hole, data at risk, or a change that doesn't do what it's meant to. Getting worse means harder or riskier to change later: weaker tests, stale docs, needless complexity, or code that drifts from the repository's patterns. Improving code the PR didn't touch is not this review's job. Never measure the review by how many findings it has."
-const MARK = n => `<!-- dev-work:review round=${n} -->`
+// A reply in an untagged user thread also records the severity the verifier gave it, so a later round that doesn't
+// verify the thread again still counts it at that severity.
+const MARK = (n, sev) => `<!-- dev-work:review round=${n}${sev ? ` sev=${sev}` : ''} -->`
+const SEV_MARK_RE = /<!-- dev-work:review round=\d+ [^>]*\bsev=(blocker|robustness|cleanup)\b[^>]*-->/
 // A marker may carry more fields after the round (the summary's does), so these match any of them.
 const REVIEW_RE = /<!-- dev-work:review round=(\d+)\b[^>]*-->/
 const DEVELOP_RE = /<!-- dev-work:develop round=(\d+)\b[^>]*-->/
@@ -46,8 +50,11 @@ const SEV = { blocker: '🔴', robustness: '🟠', cleanup: '🟡' }
 const BLOCKING = ['blocker', 'robustness']
 // A file:line citation: what a refutation (and a resolve) has to show before it drops anything.
 const EVIDENCE_RE = /[\w./-]+:\d+/
-// A comment that says something was fixed, or cites a commit: from the user's login it may be an agent's.
-const CLAIMS_FIX_RE = /\bfixed\b|\b[0-9a-f]{7,40}\b/i
+// A comment that reports a fix: it opens with "fixed" or a commit id, as develop's replies do. From the user's login it
+// may be an agent's. Anchored at the start, so "doesn't need to be fixed" or a permalink's commit id isn't a claim.
+const CLAIMS_FIX_RE = /^\W*(fixed\b|[0-9a-f]{7,40}\b)/i
+// The reply to a user-login comment that reports a fix with nothing to check it by.
+const CLAIMED = 'This reply reports a fix, and a fix is checked against the code whoever reports it. Say where it is (file:line), or say to leave it.'
 const SETTLED = '**✅ Settled:**', STILL = '**Still open:**', PUSHBACK = '**Pushback:**', NEEDS = '**Needs a person:**'
 // In every later-round prompt: when the fixes hold, a round with nothing new is the right outcome.
 const NO_NEW = 'A round with no new findings is the expected result when the fixes hold: say so and stop.'
@@ -410,7 +417,6 @@ const applyAnswers = answers => {
   const pending = new Map(toVerify().map(t => [t.id, t]))
   const given = new Map(list(answers).filter(x => isStr(x.id) && pending.has(x.id)).map(x => [x.id, x]))
   const out = { replies: [], resolve: [], unresolve: [], states: [], needsHuman: [] }
-  const mark = `\n\n${MARK(S.round)}`
   const says = (t, action) => {
     const v = given.get(t.id) || {}
     const reply = isStr(v.reply) ? v.reply.trim() : ''
@@ -424,17 +430,25 @@ const applyAnswers = answers => {
     // Only an entry that says none is an answer. A thread the verifier left out, or answered with something unusable
     // (a resolve with no file:line, a still_wrong with no reply), has no answer.
     const answeredNone = !!v && v.action === 'none'
+    // An untagged user thread takes the severity the verifier gave it this round, else the one read when it was built.
+    const severity = t.untagged && v && ['blocker', 'robustness', 'cleanup'].includes(v.severity) ? v.severity : t.severity
+    const mark = `\n\n${MARK(S.round, t.untagged ? severity : null)}`
+    let claimed = false
     if (action === 'resolve') {
       // The user's comment has to come after the reviewer's latest one; an older 'fix it' is not a settlement. A comment
       // that claims a fix doesn't count either: an agent may post as the user's login, so a fix needs its file:line.
-      const byUser = v.basis === 'user' && t.comments.slice(Math.max(t.comments.map(c => c.kind).lastIndexOf('reviewer'), 0) + 1)
-        .some(c => c.kind === 'user' && !CLAIMS_FIX_RE.test(stripMarks(c.body)))
-      if (!byUser && !(isStr(v.evidence) && EVIDENCE_RE.test(v.evidence))) action = 'none'
+      const after = t.comments.slice(Math.max(t.comments.map(c => c.kind).lastIndexOf('reviewer'), 0) + 1).filter(c => c.kind === 'user')
+      const byUser = v.basis === 'user' && after.some(c => !CLAIMS_FIX_RE.test(stripMarks(c.body)))
+      if (!byUser && !(isStr(v.evidence) && EVIDENCE_RE.test(v.evidence))) {
+        // Refused only because the user's reply reports a fix: say so in the thread, so it doesn't go quiet.
+        claimed = v.basis === 'user' && after.length > 0
+        action = claimed ? 'still_wrong' : 'none'
+      }
     }
     if (action === 'push_back') {
       if (t.comments.slice(1).some(c => c.kind === 'reviewer' && norm(c.body).trimStart().startsWith(PUSHBACK))) action = 'needs_person'
     }
-    const s = says(t, action)
+    const s = claimed ? { v, reply: CLAIMED } : says(t, action)
     let state = priorState(t)
     if (!s) action = 'none'
     else if (action === 'resolve') {
@@ -466,8 +480,6 @@ const applyAnswers = answers => {
       else if (r !== null && r.startsWith(NEEDS)) state = 'needs_person'
     }
     if (action === 'none' && state === 'needs_person') needs(t, stripMarks(latestReviewerReply(t) || '').slice(NEEDS.length).trim())
-    // An untagged user thread takes the severity the verifier gave it this round, else the default it was read with.
-    const severity = t.untagged && v && ['blocker', 'robustness', 'cleanup'].includes(v.severity) ? v.severity : t.severity
     out.states.push({ severity, state, url: t.url, where: t.path ? `${t.path}${Number.isInteger(t.line) ? ':' + t.line : ''}` : null })
   }
   return out
@@ -749,8 +761,10 @@ const main = async () => {
       reviewerThreads.push(th)
     } else if (comments[0].kind === 'user') {
       // Untagged, it's a 🟠 until the verifier says otherwise: something the user asked for blocks until it's answered.
-      th.severity = sevOf(comments[0].body) || 'robustness'
+      // The verifier's severity is read back from the reviewer's latest reply that recorded one.
+      const judged = comments.slice(1).filter(c => c.kind === 'reviewer').map(c => norm(c.body).match(SEV_MARK_RE)).filter(Boolean).pop()
       th.untagged = sevOf(comments[0].body) === null
+      th.severity = sevOf(comments[0].body) || (judged ? judged[1] : 'robustness')
       // Closed by the user only when the reviewer didn't settle it: the reviewer resolves a settled thread as the
       // same account, and a later reply there must still be read.
       th.userClosed = t.resolved === true && isStr(t.resolved_by) && logins.includes(t.resolved_by)

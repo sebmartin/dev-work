@@ -716,6 +716,34 @@ test('a reply from the user\'s login that claims a fix is not the user settling 
   assert.deepEqual(cited.result.review.resolve, ['T1']); assert.match(cited.result.review.replies[0].body, /Holds\. \(a\.js:5\)/)
   assert.match(bare.prompt('verifier'), /a claimed fix is never settled by who wrote it/)
 })
+test('a user\'s claimed fix with no file:line gets a Still open reply asking for one, not silence', async () => {
+  const claimed = thread('T1', '🟠 **H** · `a.js:3` <!-- dev-work:review round=1 -->', [{ author: 'seb', body: 'Fixed in 1234abc.', at: 2 }])
+  const { result } = await run({ ...later, threads: [claimed] }, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'ok')] }) })
+  assert.equal(result.review.replies.length, 1)
+  assert.match(result.review.replies[0].body, /^\*\*Still open:\*\* This reply reports a fix.*file:line.*leave it/)
+  assert.deepEqual(result.open, { blocking: 0, should_fix: 1 })
+})
+test('only a reply that opens with "fixed" or a commit id is a claimed fix: "doesn\'t need to be fixed" or a permalink settles', async () => {
+  for (const body of ['Leave it, this doesn\'t need to be fixed in this PR.', 'Leave it, see https://github.com/o/r/blob/1234abcd/a.js#L3']) {
+    const t = thread('T1', '🟠 **H** · `a.js:3` <!-- dev-work:review round=1 -->', [{ author: 'seb', body, at: 2 }])
+    const { result } = await run({ ...later, threads: [t] }, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'Left as it is.')] }) })
+    assert.deepEqual(result.review.resolve, ['T1'], body); assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\* Left as it is\./)
+  }
+})
+test('a reply in an untagged user thread records its severity, and a later round that skips the thread keeps it', async () => {
+  const fresh = await run({ ...later, threads: [thread('U1', 'rename this helper', [])] },
+    { verifier: () => ({ threads: [{ ...v('U1', 'needs_person', 'decline', '', 'Naming call for a person.'), severity: 'cleanup' }] }) })
+  assert.match(fresh.result.review.replies[0].body, /<!-- dev-work:review round=2 sev=cleanup -->$/)
+  const tagged = await run({ ...later, threads: [thread('U1', '🟡 rename this helper', [])] },
+    { verifier: () => ({ threads: [v('U1', 'still_wrong', 'fix', '', 'Not renamed.')] }) })
+  assert.match(tagged.result.review.replies[0].body, /<!-- dev-work:review round=2 -->$/)
+  const parked = (mark) => ({ ...later, reviews: [...later.reviews, review(2, { at: 3, commit: sha('a') })],
+    threads: [thread('U1', 'rename this helper', [{ author: 'seb', body: `**Needs a person:** Naming call for a person. ${mark}`, at: 3 }])] })
+  const kept = await run(parked('<!-- dev-work:review round=2 sev=cleanup -->'))
+  assert.ok(!kept.calls.some(c => c.label === 'verifier')); assert.equal(kept.result.verdict, 'ready_to_merge')
+  const unrecorded = await run(parked('<!-- dev-work:review round=2 -->'))
+  assert.equal(unrecorded.result.verdict, 'needs_human')
+})
 test('the verifier is told how to settle the user\'s own threads', async () => {
   const { prompt } = await run({ ...later, threads: [thread('U1', 'why?', [])] })
   assert.match(prompt('verifier'), /first comment is from user is a finding the user raised/)
