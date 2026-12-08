@@ -412,7 +412,8 @@ For every thread above, return one entry (id, action, basis, evidence, reply, se
 - ${NO_NEW}`
 
 // What the verifier's answers turn into, all of it decided here. Ids not in toVerify() are ignored and a missing thread
-// is none. A resolve needs a file:line or the user's own reply; without one it is none.
+// is none. A resolve needs a file:line or the user's own reply; without one it is none, except one refused only because
+// the user's reply reports a fix, which gets a Still open reply asking for the file:line.
 const applyAnswers = answers => {
   const pending = new Map(toVerify().map(t => [t.id, t]))
   const given = new Map(list(answers).filter(x => isStr(x.id) && pending.has(x.id)).map(x => [x.id, x]))
