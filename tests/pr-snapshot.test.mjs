@@ -215,3 +215,26 @@ t('the script\'s args pass review-wf\'s input check', async () => {
   const { result } = await runReviewWf(args, { scout: () => null })
   assert.equal(result.stage, 'scout')
 })
+
+t('pr.json has one item per line, so a thread is found by its id', () => {
+  const { dir, sh } = setup({})
+  const out = sh(['7', 'o/r', 'seb', 'seb'])
+  assert.equal(out.status, 0, out.stderr)
+  const snap = snapshot(dir)
+  const lines = readFileSync(join(dir, '.dev-work/pr.json'), 'utf8').trimEnd().split('\n')
+  const items = snap.files.length + snap.reviews.length + snap.threads.length + snap.conversation.length
+  // the pr line, a header and a closer for each of four groups, and one line per item
+  assert.equal(lines.length, 1 + 4 * 2 + items + 0)
+  for (const t of snap.threads) {
+    const hit = lines.filter(l => l.includes(t.id))
+    assert.equal(hit.length, 1)
+    assert.equal(JSON.parse(hit[0].replace(/,$/, '')).id, t.id)
+  }
+  assert.ok(lines.every(l => l.length < 4000))
+})
+
+t('a login with an underscore (an Enterprise Managed User) is accepted', () => {
+  const { sh } = setup({})
+  const out = sh(['7', 'o/r', 'seb_acme', 'seb_acme'])
+  assert.equal(out.status, 0, out.stderr)
+})

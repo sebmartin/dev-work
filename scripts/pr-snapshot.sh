@@ -20,7 +20,7 @@ usage='usage: pr-snapshot.sh <pr-number> <owner/name> <reviewer> <login> [<login
 [ $# -ge 4 ] || die "$usage"
 number=$1 repo=$2 reviewer=$3
 shift 3
-login_re='^[A-Za-z0-9-]+(\[bot\])?$'
+login_re='^[A-Za-z0-9_-]+(\[bot\])?$'
 sha_re='^[0-9a-f]{40}$'
 [[ $number =~ ^[0-9]+$ ]] || die "not a pull request number: $number"
 [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "not a repository (owner/name): $repo"
@@ -51,6 +51,8 @@ call() {
 tagged() { { grep "^$1"$'\t' "$work/$2" || true; } | cut -f2-; }
 # Those lines joined into the inside of a JSON array.
 joined() { tagged "$1" "$2" | paste -sd, -; }
+# The same, one item per line with the commas at line ends, for the inside of a JSON array in pr.json.
+lined() { tagged "$1" "$2" | sed '$!s/$/,/'; }
 # A string as a JSON string. Only for text with no control characters.
 json_str() {
   local s=${1//\\/\\\\}
@@ -68,7 +70,7 @@ base_ref=$(tagged base view)
 [ "$(git rev-parse HEAD)" = "$head" ] || die "the PR's head moved while it was read; run again"
 
 call files api "repos/$repo/pulls/$number/files" --paginate \
-  --jq '.[] | "raw\t\(del(.patch) | tojson)", "meta\t\(.filename | tojson)"'
+  --jq '.[] | "raw\t\(del(.patch, .contents_url, .raw_url, .blob_url) | tojson)", "meta\t\(.filename | tojson)"'
 
 call reviews api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -F number="$number" -f query='
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
@@ -134,8 +136,12 @@ if [ -f .dev-work/design.md ]; then design='.dev-work/design.md'; fi
 logins_json=$(printf ',"%s"' "${logins[@]}")
 
 {
-  printf '{"pr":%s,"files":[%s],"reviews":[%s],"threads":[%s],"conversation":[%s]}\n' \
-    "$(tagged raw view)" "$(joined raw files)" "$(joined raw reviews)" "$(joined raw threads)" "$(joined raw conversation)"
+  # One item per line, so an agent can page through the file and search it for a thread id.
+  printf '{"pr":%s' "$(tagged raw view)"
+  for key in files reviews threads conversation; do
+    printf ',\n"%s":[\n%s\n]' "$key" "$(lined raw "$key")"
+  done
+  printf '}\n'
 } >"$work/pr.json"
 mv "$work/pr.json" .dev-work/pr.json
 
