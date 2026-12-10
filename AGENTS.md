@@ -4,7 +4,7 @@ A Claude Code plugin: `skills/` holds the design, develop and review skills, `ag
 
 ## Tests
 
-`node --test` runs `tests/`, which loads `workflows/execute.js` with stand-in agents and checks its control flow, its prompts and its result. `tests/review-wf.test.mjs` does the same for `review-wf.js`. It needs Node 22 or later and nothing else. Run it after any change to the workflow, and add a test for any new path, especially one that is meant to fail closed.
+`node --test` runs `tests/`, which loads `workflows/execute.js` with stand-in agents and checks its control flow, its prompts and its result. `tests/review-wf.test.mjs` does the same for `review-wf.js`. `tests/pr-snapshot.test.mjs` runs `scripts/pr-snapshot.sh` against a temporary git repository, with `tests/fixtures/fake-gh` standing in for `gh`. The tests need Node 22 or later; the snapshot test also needs `bash` and `jq`, and skips itself when either is missing. Run it after any change to the workflow, and add a test for any new path, especially one that is meant to fail closed.
 
 ## README
 

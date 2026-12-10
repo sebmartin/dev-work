@@ -118,7 +118,7 @@ t('the script writes pr.json and prints args with metadata only', () => {
   assert.equal(snap.reviews.length, 2); assert.ok(snap.files.every(f => !('patch' in f)))
   // Nothing else is written in the worktree, and no temporary file is left behind.
   assert.deepEqual(readdirSync(join(dir, '.dev-work')), ['pr.json'])
-  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' }), '?? .dev-work/\n')
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: dir, env: { ...process.env, ...GIT_ENV }, encoding: 'utf8' }), '?? .dev-work/\n')
   // Each call is made once.
   assert.equal(readFileSync(join(ghDir, 'calls.log'), 'utf8').trim().split('\n').length, 5)
 })
@@ -139,6 +139,15 @@ t('since is null after a rebase, with no earlier round, or when the commit canno
 t('a round by someone else does not set since', () => {
   const s = setup({ roundAuthor: 'stranger' })
   assert.equal(argsOf(s.sh(['7', 'o/r', 'seb', 'seb'])).since, null)
+})
+
+// GraphQL gives a bot's login without [bot], REST gives it with, and gh pr view gives a bot author as app/<login>.
+t('bot accounts appear in args under the login GraphQL gives them', () => {
+  const s = setup({ roundAuthor: 'dw-review', prAuthor: 'app/dependabot' })
+  const args = argsOf(s.sh(['7', 'o/r', 'dw-review[bot]', 'seb', 'helper[bot]']))
+  assert.deepEqual([args.reviewer, args.logins], ['dw-review', ['seb', 'helper']])
+  assert.equal(args.since, s.shas.O)
+  assert.equal(args.pr.author, 'dependabot')
 })
 
 t('paths.design names the design when the skill copied one', () => {

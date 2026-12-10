@@ -26,7 +26,11 @@ sha_re='^[0-9a-f]{40}$'
 [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "not a repository (owner/name): $repo"
 [[ $reviewer =~ $login_re ]] || die "not a GitHub login: $reviewer"
 for login in "$@"; do [[ $login =~ $login_re ]] || die "not a GitHub login: $login"; done
-logins=("$@")
+# Every login in args is in GraphQL's form, where a bot's login has neither the [bot] that REST and `gh api user` add
+# nor the app/ that gh pr view adds, so the reviewer and the logins match the authors they are compared with.
+reviewer=${reviewer%\[bot\]}
+logins=()
+for login in "$@"; do logins+=("${login%\[bot\]}"); done
 
 mkdir -p .dev-work
 work=$(mktemp -d .dev-work/snapshot.XXXXXX)
@@ -57,7 +61,7 @@ MARK='([(.body // "") | scan("<!-- dev-work:(?:review|develop) [^>]*-->")] | las
 
 call view pr view "$number" --repo "$repo" \
   --json number,url,title,body,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,state \
-  --jq '"raw\t\(tojson)", "head\t\(.headRefOid)", "base\t\(.baseRefOid)", "author\t\(.author.login | tojson)"'
+  --jq '"raw\t\(tojson)", "head\t\(.headRefOid)", "base\t\(.baseRefOid)", "author\t\(.author.login | if type == "string" then sub("^app/"; "") else null end | tojson)"'
 head=$(tagged head view)
 base_ref=$(tagged base view)
 [[ $head =~ $sha_re && $base_ref =~ $sha_re ]] || die "gh pr view returned no head or base commit"
