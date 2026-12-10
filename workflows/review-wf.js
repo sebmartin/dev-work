@@ -90,11 +90,37 @@ const tier = model => ({ model, effort: model === 'opus' ? 'high' : 'medium' })
 
 let S = null
 
-const result = (status, extra = {}) => ({
-  status, round: S ? S.round : null, full_pass: false, auto_rounds_left: null, open: { blocking: 0, should_fix: 0 }, needs_human: [],
-  codex: { ran: false, reason: null }, review: null, skipped: null,
-  output_tokens: typeof budget === 'object' && budget ? budget.spent() : 0, ...extra,
-})
+// The report is fixed lines built here; the skill prints it as it is. ctx carries what only main knows: the commit
+// range, and the reason a full review was blocked by the limit.
+const SHORT = c => String(c).slice(0, 7)
+const VERDICT_WORDS = { needs_work: 'needs work', ready_to_merge: 'ready to merge', needs_human: 'needs a person' }
+const reportOf = (r, ctx = {}) => {
+  if (r.status === 'failed') return `Review failed at ${r.stage}: ${r.error}`
+  if (r.status === 'no_change') return `Round ${S.round}: nothing new since round ${S.last.round}. Nothing posted.`
+  const lines = [`Round ${r.round}: ${r.full_pass ? 'full review' : `changes since round ${S.last.round}`}, ${SHORT(ctx.from)}..${SHORT(ctx.head)}. Verdict: ${VERDICT_WORDS[r.verdict]}`]
+  const w = r.waiting
+  const review = ['blocker', 'robustness', 'cleanup'].filter(k => w.review[k] > 0).map(k => `${SEV[k]} ${w.review[k]}`)
+  const parts = []
+  if (review.length) parts.push(`${review.join(' \u00b7 ')} from the review`)
+  if (w.user > 0) parts.push(`${w.user} of yours`)
+  if (parts.length) lines.push(`Waiting on fixes: ${parts.join(', ')}`)
+  const needs = r.needs_human.filter(x => x.url).map(x => x.url)
+  if (ctx.limitReason) needs.push(`a full review over the limit (${ctx.limitReason})`)
+  if (needs.length) lines.push(`Needs you: ${needs.join(', ')}`)
+  if (r.auto_rounds_left === 0) lines.push('Automatic rounds: none left, later rounds wait for you')
+  if (r.full_pass && !r.codex.ran) lines.push(`Codex: not run (${r.codex.reason})`)
+  if (args && args.paths && args.paths.design === '') lines.push('Design: none, reviewed against the description only')
+  return lines.join('\n')
+}
+
+const result = (status, extra = {}, ctx = {}) => {
+  const r = {
+    status, round: S ? S.round : null, full_pass: false, auto_rounds_left: null, open: { blocking: 0, should_fix: 0 }, needs_human: [],
+    codex: { ran: false, reason: null }, review: null, skipped: null,
+    output_tokens: typeof budget === 'object' && budget ? budget.spent() : 0, ...extra,
+  }
+  return { ...r, report: reportOf(r, ctx) }
+}
 
 const isStr = v => typeof v === 'string'
 const list = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [])
@@ -837,7 +863,10 @@ const main = async () => {
     unresolve: applied.unresolve,
   }
   const needsHuman = [...applied.needsHuman, ...(limit ? [{ thread: null, url: null, why: limit }] : [])]
-  return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, codex: { ran: codex.ran, reason: codex.reason } })
+  const waitingOn = (by, sev) => states.filter(x => x.state === 'open' && x.by === by && (sev === undefined || x.severity === sev)).length
+  const waiting = { review: { blocker: waitingOn('review', 'blocker'), robustness: waitingOn('review', 'robustness'), cleanup: waitingOn('review', 'cleanup') }, user: waitingOn('user') }
+  return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, waiting, codex: { ran: codex.ran, reason: codex.reason } },
+    { from: fullPass ? pr.base : args.since, head: pr.head, limitReason: limit ? reason : null })
 }
 
 try { return await main() } catch (e) { return result('failed', { stage: (e && e.stage) || lastLabel, error: String((e && e.message) || (e && e.stage) || e) }) }
