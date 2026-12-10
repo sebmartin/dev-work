@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# A stand-in for gh, for tests/pr-snapshot.test.mjs. It serves JSON from $FAKE_GH_DIR and applies the --jq program
+# with jq, as gh does with its built-in jq:
+#   gh pr view ...                      pr-view.json, one object
+#   gh api graphql (reviewThreads)      threads.json, an array of pages, each a full GraphQL response
+#   gh api graphql (reviews()           reviews.json, likewise
+#   gh api repos/*/pulls/*/files        files.json, an array of pages, each an array
+#   gh api repos/*/issues/*/comments    comments.json, likewise
+# With --paginate every page is served in turn and the --jq program runs on each; without it, only the first.
+# Each call's arguments are appended to $FAKE_GH_DIR/calls.log, one line per call. With $FAKE_GH_FAIL set it fails.
+set -euo pipefail
+
+dir=${FAKE_GH_DIR:?FAKE_GH_DIR is not set}
+line="$*"
+printf '%s\n' "${line//$'\n'/ }" >>"$dir/calls.log"
+
+if [ -n "${FAKE_GH_FAIL:-}" ]; then
+  echo 'HTTP 502: fake failure' >&2
+  exit 1
+fi
+
+program='' paginate='' query=''
+pos=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --jq|-q) program=$2; shift 2 ;;
+    --paginate) paginate=1; shift ;;
+    -f|-F|--field|--raw-field) case $2 in query=*) query=${2#query=} ;; esac; shift 2 ;;
+    --repo|-R|--json) shift 2 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+
+filter() { if [ -n "$program" ]; then jq -r "$program"; else cat; fi; }
+
+case "${pos[0]:-} ${pos[1]:-}" in
+  'pr view')
+    filter <"$dir/pr-view.json"
+    exit 0 ;;
+  'api graphql')
+    case $query in
+      *reviewThreads*) file=threads.json ;;
+      *'reviews('*) file=reviews.json ;;
+      *) echo "fake gh: no fixture for this query" >&2; exit 2 ;;
+    esac ;;
+  'api repos/'*)
+    case ${pos[1]} in
+      repos/*/pulls/*/files) file=files.json ;;
+      repos/*/issues/*/comments) file=comments.json ;;
+      *) echo "fake gh: no fixture for ${pos[1]}" >&2; exit 2 ;;
+    esac ;;
+  *) echo "fake gh: unknown command: ${pos[*]}" >&2; exit 2 ;;
+esac
+
+pages=$(jq length "$dir/$file")
+[ -n "$paginate" ] || pages=$(( pages > 0 ? 1 : 0 ))
+for ((i = 0; i < pages; i++)); do
+  jq ".[$i]" "$dir/$file" | filter
+done
