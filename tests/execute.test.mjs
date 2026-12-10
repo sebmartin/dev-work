@@ -659,6 +659,13 @@ test('a paused build reports the task it stopped at out of the plan\'s tasks', a
     'rule-2-a1': () => ({ answer: '', escalate: false, rulings: ['Ruling: R2; why: w; cost if wrong: c'], question: asking }) })
   assert.equal(result.report, 'Build paused at task 2 of 2, eeeeeee..bbbbbbb')
 })
+test('a paused review round does not repeat its round in the report', async () => {
+  const rd = { ...round, feedback: [{ id: 'PR2-1', text: 'rename x' }], round: 2 }
+  const a = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), 'round-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
+  assert.equal(a.result.status, 'paused'); assert.match(a.result.report, /^Review round 2 paused, fffffff\.\.[0-9a-f]{7}/)
+  const b = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: ['an aside'] }), 'round-breaker': () => ({ decisions: [{ id: 'PR2-1', decision: 'surface', ruling: 'x' }], rulings: [] }), 'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'harm', verdict: 'resolve', needs_user: true, reason: '' }], question: asking }) })
+  assert.equal(b.result.status, 'paused'); assert.match(b.result.report, /^Review round 2 paused at the deferral check, /)
+})
 test('a failed build reports its stage, range and error', async () => {
   const { result } = await run(start, { 'review-1': () => { throw new Error('usage limit reached') } })
   assert.match(result.report, /^Build failed at review-1, eeeeeee\.\.[0-9a-f]{7}: usage limit reached$/)

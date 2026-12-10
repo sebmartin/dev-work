@@ -35,6 +35,8 @@ The worktree is `<repository>/.claude/worktrees/review-<PR number>`.
 
 Nothing is written in the worktree except `.dev-work/`, and nothing is committed.
 
+Before step 2, check that the PR doesn't bring its own `.dev-work`: `git ls-tree --name-only HEAD -- .dev-work` must print nothing, and `.dev-work` must not be a symlink. Otherwise stop, say the PR tracks `.dev-work/` and has to be reviewed by hand, and go to step 8 (the snapshot script makes the same check).
+
 ## 2. Find the design
 
 Get the PR's branch name with `gh pr view <n> --json headRefName --jq .headRefName`. If it is `dev-work/<todo slug>` or `dev-work/<todo slug>-<n>` and the session has that todo's thread resumed, run `mkdir -p .dev-work` in the worktree, then copy that todo's loop-folder `design.md` to `.dev-work/design.md`. Otherwise copy nothing (the report already says when there is no design).

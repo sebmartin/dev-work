@@ -707,6 +707,11 @@ test('args are checked field by field before any agent runs', async () => {
   for (const args of bad) { const { result, calls } = await run(args); assert.equal(result.stage, 'inputs'); assert.equal(calls.length, 0) }
   assert.notEqual((await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } }, { scout: () => null })).result.stage, 'inputs')
 })
+test('a reviewer thread whose marker has no valid severity counts as a blocker', async () => {
+  const ts = [thread('T1', rv(1), []), thread('T2', rv(1, 'urgent'), [])]
+  const { result } = await run({ ...later, threads: ts }, { verifier: () => ({ threads: [v('T1', 'push_back', 'decline', '', 'No.'), v('T2', 'push_back', 'decline', '', 'No.')] }) })
+  assert.equal(result.verdict, 'needs_work'); assert.equal(result.open.blocking, 2)
+})
 test('a reviewer thread takes its severity from the severity field of its first marker', async () => {
   const ts = [thread('T1', rv(1, 'blocker'), []), thread('T2', rv(1, 'cleanup'), []), thread('T3', rv(1, 'robustness'), [])]
   const { result } = await run({ ...later, threads: ts }, { verifier: () => ({ threads: [] }) })

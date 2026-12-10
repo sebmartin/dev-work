@@ -238,3 +238,23 @@ t('a login with an underscore (an Enterprise Managed User) is accepted', () => {
   const out = sh(['7', 'o/r', 'seb_acme', 'seb_acme'])
   assert.equal(out.status, 0, out.stderr)
 })
+
+t('a pull request that tracks .dev-work, or links it, is refused', () => {
+  const { dir, sh } = setup({})
+  const git = (...a) => execFileSync('git', a, { cwd: dir, env: { ...process.env, ...GIT_ENV }, encoding: 'utf8' })
+  mkdirSync(join(dir, '.dev-work')); writeFileSync(join(dir, '.dev-work/design.md'), 'EVIL')
+  git('add', '-f', '.dev-work/design.md'); git('commit', '-q', '-m', 'x')
+  const head = git('rev-parse', 'HEAD').trim()
+  const out = sh(['7', 'o/r', 'seb', 'seb'], {})
+  assert.notEqual(out.status, 0)
+  assert.ok(out.stderr.includes('.dev-work') , out.stderr)
+  assert.ok(head)
+})
+t('a .dev-work symlink is refused and nothing is written through it', () => {
+  const { dir, sh } = setup({})
+  const target = mkdtempSync(join(tmpdir(), 'elsewhere-')); temps.push(target)
+  symlinkSync(target, join(dir, '.dev-work'))
+  const out = sh(['7', 'o/r', 'seb', 'seb'])
+  assert.notEqual(out.status, 0); assert.match(out.stderr, /symlink/)
+  assert.deepEqual(readdirSync(target), [])
+})

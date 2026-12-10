@@ -149,7 +149,10 @@ const reportOf = r => {
   const list = parts => parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ')
   if (r.status === 'paused') {
     const m = /^task (\d+)$/.exec(r.at || '')
-    return `${prefix} paused at ${m ? `task ${m[1]} of ${counted.length}` : r.at}, ${range}`
+    // A review round's `at` repeats the round ("round 2", "round 2 deferral check"): drop it from the line.
+    const rest = review ? String(r.at || '').replace(new RegExp(`^round ${R}\\b\\s*`), '') : null
+    const where = m ? ` at task ${m[1]} of ${counted.length}` : review ? (rest ? ` at the ${rest}` : '') : ` at ${r.at}`
+    return `${prefix} paused${where}, ${range}`
   }
   if (r.status === 'failed') return `${prefix} failed at ${r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
   const lines = []

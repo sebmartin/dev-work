@@ -29,8 +29,9 @@ export const meta = {
 //     replies: [{ thread, body }], resolve: [thread id], unresolve: [thread id] }
 // Threads the user starts are findings: always blockers, answered by the verifier and counted towards the verdict.
 // Threads anyone else starts are context only.
-// plus the structured result: status ('reviewed', 'no_change' or 'failed'), verdict (only when reviewed: 'needs_work',
-// 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open, needs_human, codex, output_tokens.
+// The result is structured too: status ('reviewed', 'no_change' or 'failed'), verdict (only when reviewed: 'needs_work',
+// 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open, needs_human, codex, output_tokens,
+// report (fixed lines the skill prints as they are) and, when reviewed, waiting ({ review: {blocker, robustness, cleanup}, user }).
 //
 // Credits: the lens, scout and consolidator prompts are adapted from the deep-review plugin. The Codex prompt and
 // output schema are adapted from OpenAI's Codex plugin for Claude Code (adversarial-review.md and
@@ -772,7 +773,7 @@ const main = async () => {
     const th = { ...t, severity: null, comments }
     if (comments[0].kind === 'reviewer') {
       const sev = field(comments[0].mark, 'severity')
-      th.severity = Object.keys(SEV).includes(sev) ? sev : null
+      th.severity = Object.keys(SEV).includes(sev) ? sev : 'blocker'
       reviewerThreads.push(th)
     } else if (comments[0].kind === 'user') {
       // A thread the user opens is a blocker, whatever it says.

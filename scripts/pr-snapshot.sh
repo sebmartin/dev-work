@@ -32,7 +32,11 @@ reviewer=${reviewer%\[bot\]}
 logins=()
 for login in "$@"; do logins+=("${login%\[bot\]}"); done
 
+# A .dev-work the PR itself tracks would be taken for the design and written through; refuse to review such a PR.
+[ -z "$(git ls-tree --name-only HEAD -- .dev-work)" ] || die "the pull request tracks .dev-work/; review it by hand"
+[ ! -L .dev-work ] || die ".dev-work is a symlink; review the pull request by hand"
 mkdir -p .dev-work
+[ ! -L .dev-work/design.md ] || die ".dev-work/design.md is a symlink; review the pull request by hand"
 work=$(mktemp -d .dev-work/snapshot.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
