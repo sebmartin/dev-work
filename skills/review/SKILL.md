@@ -35,7 +35,7 @@ The worktree is `<repository>/.claude/worktrees/review-<PR number>`.
 
 Nothing is written in the worktree except `.dev-work/`, and nothing is committed.
 
-Before step 2, check that the PR doesn't bring its own `.dev-work`: `git ls-tree --name-only HEAD -- .dev-work` must print nothing, and `.dev-work` must not be a symlink. Otherwise stop, say the PR tracks `.dev-work/` and has to be reviewed by hand, and go to step 8 (the snapshot script makes the same check).
+Before step 2, check that the PR doesn't bring its own `.dev-work`: `git ls-tree --name-only HEAD | grep -ix '\.dev-work'` must print nothing (the match ignores case, since a case-insensitive checkout turns `.DEV-WORK` into `.dev-work`), and `.dev-work` must not be a symlink. Otherwise stop, say the PR tracks `.dev-work/` and has to be reviewed by hand, and go to step 8 (the snapshot script makes the same check).
 
 ## 2. Find the design
 

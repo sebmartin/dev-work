@@ -250,6 +250,15 @@ t('a pull request that tracks .dev-work, or links it, is refused', () => {
   assert.ok(out.stderr.includes('.dev-work') , out.stderr)
   assert.ok(head)
 })
+t('a pull request that tracks .DEV-WORK in another case is refused', () => {
+  const { dir, sh } = setup({})
+  const git = (...a) => execFileSync('git', a, { cwd: dir, env: { ...process.env, ...GIT_ENV }, encoding: 'utf8' })
+  mkdirSync(join(dir, '.DEV-WORK')); writeFileSync(join(dir, '.DEV-WORK/design.md'), 'EVIL')
+  git('add', '-f', '.DEV-WORK/design.md'); git('commit', '-q', '-m', 'x')
+  const out = sh(['7', 'o/r', 'seb', 'seb'], {})
+  assert.notEqual(out.status, 0)
+  assert.match(out.stderr, /tracks \.dev-work/)
+})
 t('a .dev-work symlink is refused and nothing is written through it', () => {
   const { dir, sh } = setup({})
   const target = mkdtempSync(join(tmpdir(), 'elsewhere-')); temps.push(target)

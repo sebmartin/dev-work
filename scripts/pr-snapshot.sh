@@ -33,7 +33,8 @@ logins=()
 for login in "$@"; do logins+=("${login%\[bot\]}"); done
 
 # A .dev-work the PR itself tracks would be taken for the design and written through; refuse to review such a PR.
-[ -z "$(git ls-tree --name-only HEAD -- .dev-work)" ] || die "the pull request tracks .dev-work/; review it by hand"
+# Top-level names are matched without regard to case: a case-insensitive checkout (macOS) turns .DEV-WORK into .dev-work.
+! git ls-tree --name-only HEAD | grep -qix '\.dev-work' || die "the pull request tracks .dev-work/; review it by hand"
 [ ! -L .dev-work ] || die ".dev-work is a symlink; review the pull request by hand"
 mkdir -p .dev-work
 [ ! -L .dev-work/design.md ] || die ".dev-work/design.md is a symlink; review the pull request by hand"
