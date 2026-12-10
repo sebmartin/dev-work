@@ -37,7 +37,7 @@ Nothing is written in the worktree except `.dev-work/`, and nothing is committed
 
 ## 2. Find the design
 
-Get the PR's branch name with `gh pr view <n> --json headRefName --jq .headRefName`. If it is `dev-work/<todo slug>` or `dev-work/<todo slug>-<n>` and the session has that todo's thread resumed, copy that todo's loop-folder `design.md` to `.dev-work/design.md` in the worktree. Otherwise copy nothing, and say in the report that the PR was reviewed without a design.
+Get the PR's branch name with `gh pr view <n> --json headRefName --jq .headRefName`. If it is `dev-work/<todo slug>` or `dev-work/<todo slug>-<n>` and the session has that todo's thread resumed, run `mkdir -p .dev-work` in the worktree, then copy that todo's loop-folder `design.md` to `.dev-work/design.md`. Otherwise copy nothing, and say in the report that the PR was reviewed without a design.
 
 ## 3. Snapshot
 
