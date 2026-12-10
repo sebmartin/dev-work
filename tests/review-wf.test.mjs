@@ -390,9 +390,29 @@ test('a later round verifies, then reviews only the change since the last round,
   assert.ok(prompt('fix-review').includes(`git diff ${sha('a')} ${sha('c')}`))
   assert.match(prompt('fix-review'), /only what is part of the PR's own diff/)
 })
-test('with since null the change since the last round is the whole PR diff', async () => {
-  const { prompt } = await run({ ...later, since: null })
-  assert.ok(prompt('fix-review').includes(`git diff ${sha('b')} ${sha('c')}`))
+const rebased = { ...later, since: null }
+test('a later round with since null runs round 1\'s lenses and Codex without the scout asking', async () => {
+  const { calls, result } = await run(rebased)
+  const labels = calls.map(c => c.label)
+  assert.ok(labels.includes('lens-correctness')); assert.ok(labels.includes('codex')); assert.ok(!labels.includes('fix-review'))
+  assert.equal(result.full_pass, true); assert.equal(result.auto_rounds_left, 2)
+  assert.match(result.review.body, /round=2 full=true verdict=/)
+  assert.match(result.review.body, /Ran a full re-review because the last reviewed commit is no longer in the branch's history; the round count restarts\./)
+})
+test('a later round with since null is a full review even when both full passes are used', async () => {
+  const used = { ...rebased, rounds: [review(1, { full: true, at: 1 }), review(2, { full: true, at: 2 })] }
+  const { calls, result } = await run(used)
+  assert.ok(calls.some(c => c.label === 'lens-correctness')); assert.equal(result.full_pass, true)
+  assert.ok(!result.needs_human.some(n => n.thread === null))
+})
+test('a later round with since null still has the verifier answer the open threads first', async () => {
+  const { calls } = await run(rebased)
+  const labels = calls.map(c => c.label)
+  assert.ok(labels.indexOf('verifier') < labels.indexOf('lens-correctness'))
+})
+test('a later round with since null never skips as nothing new', async () => {
+  const { calls } = await run({ ...rebased, pr: { ...rebased.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] })
+  assert.equal(calls[0].label, 'scout')
 })
 test('no 🟡 outside the fixes is posted in a round without a full pass, and the summary never counts left-out points', async () => {
   const { result } = await run(later, { consolidator: () => ({ ...empty, findings: [f({ severity: 'cleanup', post: true, in_fixes: false })] }) })
@@ -497,12 +517,11 @@ test('a no_change run reports the threads still open, and the ones parked for a 
   assert.deepEqual(result.needs_human, [{ thread: 'T2', url: parked.url, why: 'waiting on a person since round 2' }])
   assert.match(result.skipped, /nothing new since round 2/)
 })
-test('a last round with no usable commit reviews the whole PR diff and never counts as nothing new', async () => {
-  for (const commit of [null]) {
-    const odd = { ...later, since: null, pr: { ...later.pr, head: sha('a') }, rounds: [review(1, { full: true, at: 1, commit })], threads: [thread('T1', rv(1, 'robustness'), [])] }
-    const { prompt } = await run(odd)
-    assert.ok(prompt('fix-review').includes(`\`git diff ${sha('b')} ${sha('a')}\` is what changed since round 1`), String(commit))
-  }
+test('a last round with no usable commit runs the full review and never counts as nothing new', async () => {
+  const odd = { ...rebased, pr: { ...later.pr, head: sha('a') }, rounds: [review(1, { full: true, at: 1, commit: null })], threads: [thread('T1', rv(1, 'robustness'), [])] }
+  const { calls } = await run(odd)
+  const labels = calls.map(c => c.label)
+  assert.equal(labels[0], 'scout'); assert.ok(labels.includes('lens-correctness')); assert.ok(!labels.includes('fix-review'))
 })
 test('a reply whose time cannot be read counts as new, so the round runs', async () => {
   const same = { ...later, pr: { ...later.pr, head: sha('a') } }

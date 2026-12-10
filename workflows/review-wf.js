@@ -758,7 +758,8 @@ const main = async () => {
     } else humanThreads.push(th)
   }
 
-  S = { mine: logins.includes(pr.author), rounds, last, round: last ? last.round + 1 : 1, fullPasses: rounds.filter(r => r.full).length, fullPass: false, reviewerThreads, userThreads, humanThreads }
+  // A later round with no since: the last reviewed commit is gone from the branch, so there is nothing narrower to review.
+  S = { mine: logins.includes(pr.author), rounds, last, round: last ? last.round + 1 : 1, fullPasses: rounds.filter(r => r.full).length, fullPass: false, forced: !!last && args.since === null, reviewerThreads, userThreads, humanThreads }
 
   // A run that posts nothing reports where the existing threads stand, as the last round left them.
   const standing = () => {
@@ -778,9 +779,10 @@ const main = async () => {
 
   const scout = must(await ag(scoutPrompt(), { label: 'scout', phase: 'Scout', ...tier('sonnet'), schema: SCOUT }), 'scout')
   const wantsFull = S.round > 1 && scout.full_pass === true
-  const fullPass = S.round === 1 || (wantsFull && S.fullPasses < FULL_PASS_LIMIT)
+  const fullPass = S.round === 1 || S.forced || (wantsFull && S.fullPasses < FULL_PASS_LIMIT)
   S.fullPass = fullPass
-  const reason = isStr(scout.reason) && scout.reason.trim() ? scout.reason.trim() : 'no reason given'
+  const reason = S.forced ? 'the last reviewed commit is no longer in the branch\'s history'
+    : isStr(scout.reason) && scout.reason.trim() ? scout.reason.trim() : 'no reason given'
   const limit = wantsFull && !fullPass
     ? `A full review was warranted (${reason}) but the limit of two per pull request was reached, so this needs a person.`
     : null
