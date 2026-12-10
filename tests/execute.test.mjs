@@ -54,7 +54,7 @@ const start = { design: 'THE-DESIGN', inputs: [{ name: 'cases.json', description
 test('a start runs every stage to done and returns what develop reads', async () => {
   const { result, calls } = await run(start)
   assert.equal(result.status, 'done')
-  for (const key of ['final_head', 'plan', 'pr_title', 'pr_body', 'follow_ups', 'rulings', 'parked', 'deferred', 'surfaced', 'tasks']) assert.ok(key in result, `result has ${key}`)
+  for (const key of ['final_head', 'plan', 'pr_title', 'pr_body', 'follow_ups', 'rulings', 'parked', 'deferred', 'surfaced', 'tasks', 'report']) assert.ok(key in result, `result has ${key}`)
   assert.equal(result.pr_title, 'PR-TITLE')
   assert.deepEqual(calls.map(c => c.label), ['plan', 'pre-flight', 'implement-1', 'review-1', 'implement-2', 'review-2', 'final-review', 'write-up'])
 })
@@ -631,4 +631,39 @@ test("a failure during a review round's fix loop keeps the feedback it was fixin
     assert.equal(result.status, 'failed')
     assert.match(result.parked.join('\n'), /round 1 PR1-1: rename x.*open when the run failed/)
   }
+})
+
+test('a finished build reports in fixed lines with its commit range', async () => {
+  const { result } = await run(start)
+  assert.equal(result.report, 'Build: done, eeeeeee..bbbbbbb. Tasks: 2 of 2')
+})
+test('a build report lists what was left out', async () => {
+  const { result } = await run(start, { 'final-review': () => ({ summary: 'S', declined: ['OUT'], ready: 'Yes',
+    findings: [{ id: 'F-1', severity: 'Minor', must_fix: false, text: 'nit', consequence: 'c' }] }) })
+  assert.match(result.report, /^Left out: 1 deferred, 1 declined$/m); assert.doesNotMatch(result.report, /Needs you/)
+})
+test('a build report says how many decisions were surfaced', async () => {
+  const { result } = await run(start, {
+    'final-review': () => ({ summary: 'S', declined: [], ready: 'With fixes', findings: [{ id: 'F-1', severity: 'Important', must_fix: true, text: 'x', consequence: 'c' }] }),
+    'final-re-review': () => ({ results: [{ id: 'F-1', addressed: false, evidence: '' }], new_findings: [], out_of_scope: [] }),
+    'final-breaker': () => ({ decisions: [{ id: 'F-1', decision: 'surface', ruling: 'r' }], rulings: [] }) })
+  assert.match(result.report, /^Needs you: 1 surfaced decision$/m)
+})
+test('a review round reports its comments by outcome and whether the description changed', async () => {
+  const round = { ...start, feedback: [{ id: 'PR1-1', text: 'a' }, { id: 'PR1-2', text: 'b' }], round: 1, pr: 'DESC', head: sha('d') }
+  const { result } = await run(round, { 'round-1-write-up': () => ({ replies: [], pr_body: 'NEW' }) })
+  assert.equal(result.report, 'Review round 1: ddddddd..ccccccc. Comments: 2 addressed\nDescription: updated')
+})
+test('a paused build reports the task it stopped at out of the plan\'s tasks', async () => {
+  const { result } = await run(start, { 'implement-2': blocked,
+    'rule-2-a1': () => ({ answer: '', escalate: false, rulings: ['Ruling: R2; why: w; cost if wrong: c'], question: asking }) })
+  assert.equal(result.report, 'Build paused at task 2 of 2, eeeeeee..bbbbbbb')
+})
+test('a failed build reports its stage, range and error', async () => {
+  const { result } = await run(start, { 'review-1': () => { throw new Error('usage limit reached') } })
+  assert.match(result.report, /^Build failed at review-1, eeeeeee\.\.[0-9a-f]{7}: usage limit reached$/)
+})
+test('a re-plan\'s report counts kept tasks as built and leaves dropped ones out', async () => {
+  const { result } = await run(replanArgs, { plan: replanned })
+  assert.match(result.report, /^Build: done, eeeeeee\.\.[0-9a-f]{7}\. Tasks: 3 of 3$/m)
 })

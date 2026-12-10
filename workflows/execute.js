@@ -134,8 +134,43 @@ const result = (status, extra = {}) => {
   // Whatever is open in the running phase (task, final review or review round) is parked on any failure or pause.
   if (openNow && (status === 'failed' || status === 'paused')) parkOpen(openNow.prefix, openNow.items, status)
   openNow = null
-  return { status, head: branchHead, plan: planText, tasks, verdicts, rulings, parked, deferred, declined, surfaced, carried: carry,
+  const obj = { status, head: branchHead, plan: planText, tasks, verdicts, rulings, parked, deferred, declined, surfaced, carried: carry,
     ...(RP && plan ? { replan_counts: replanCounts() } : {}), ...extra }
+  return { ...obj, report: reportOf(obj) }
+}
+// The end-of-run report as fixed lines, so develop prints it as it is. A line with nothing to say is left out.
+const reportOf = r => {
+  const short = x => String(x || '').slice(0, 7)
+  const review = !!A.feedback
+  const R = A.round || 1
+  const range = `${short(review ? A.head || A.base : A.base)}..${short(r.final_head || r.head)}`
+  const prefix = review ? `Review round ${R}` : 'Build'
+  const counted = (r.tasks || []).filter(t => t.state !== 'dropped')
+  const list = parts => parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ')
+  if (r.status === 'paused') {
+    const m = /^task (\d+)$/.exec(r.at || '')
+    return `${prefix} paused at ${m ? `task ${m[1]} of ${counted.length}` : r.at}, ${range}`
+  }
+  if (r.status === 'failed') return `${prefix} failed at ${r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
+  const lines = []
+  if (review) {
+    const outs = Object.values(r.outcome || {})
+    const kind = p => outs.filter(o => String(o).startsWith(p)).length
+    const parked = kind('park:'), surfacedN = kind('surface:')
+    const open = A.feedback.filter((f, i) => !(r.outcome || {})[f.id || `PR${R}-${i + 1}`]).length
+    const addressed = outs.length - parked - surfacedN
+    const comments = list([[addressed, 'addressed'], [parked, 'parked'], [surfacedN, 'surfaced'], [open, 'open']])
+    lines.push(`${prefix}: ${range}${comments ? `. Comments: ${comments}` : ''}`)
+    if (r.pr_body) lines.push('Description: updated')
+    return lines.join('\n')
+  }
+  const built = counted.filter(t => ['done', 'kept'].includes(t.state)).length
+  lines.push(`Build: done, ${range}. Tasks: ${built} of ${counted.length}`)
+  const s = (r.surfaced || []).length
+  if (s) lines.push(`Needs you: ${s} surfaced decision${s === 1 ? '' : 's'}`)
+  const left = list([[(r.deferred || []).length, 'deferred'], [(r.parked || []).length, 'parked'], [(r.declined || []).length, 'declined']])
+  if (left) lines.push(`Left out: ${left}`)
+  return lines.join('\n')
 }
 // Findings still open when a question ends the run are parked, so the pause holds them.
 const setOpen = (prefix, items) => { openNow = items && items.length ? { prefix, items } : null }
