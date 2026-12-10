@@ -96,21 +96,21 @@ let S = null
 const SHORT = c => String(c).slice(0, 7)
 const VERDICT_WORDS = { needs_work: 'needs work', ready_to_merge: 'ready to merge', needs_human: 'needs a person' }
 const reportOf = (r, ctx = {}) => {
-  if (r.status === 'failed') return `Review failed at ${r.stage}: ${r.error}`
-  if (r.status === 'no_change') return `Round ${S.round}: nothing new since round ${S.last.round}. Nothing posted.`
-  const lines = [`Round ${r.round}: ${r.full_pass ? 'full review' : `changes since round ${S.last.round}`}, ${SHORT(ctx.from)}..${SHORT(ctx.head)}. Verdict: ${VERDICT_WORDS[r.verdict]}`]
+  if (r.status === 'failed') return `- Review failed at ${r.stage}: ${r.error}`
+  if (r.status === 'no_change') return `- Round ${S.round}: nothing new since round ${S.last.round}. Nothing posted.`
+  const lines = [`- Round ${r.round}: ${r.full_pass ? 'full review' : `changes since round ${S.last.round}`}, ${SHORT(ctx.from)}..${SHORT(ctx.head)}. Verdict: ${VERDICT_WORDS[r.verdict]}`]
   const w = r.waiting
   const review = ['blocker', 'robustness', 'cleanup'].filter(k => w.review[k] > 0).map(k => `${SEV[k]} ${w.review[k]}`)
   const parts = []
   if (review.length) parts.push(`${review.join(' \u00b7 ')} from the review`)
   if (w.user > 0) parts.push(`${w.user} of yours`)
-  if (parts.length) lines.push(`Waiting on fixes: ${parts.join(', ')}`)
-  const needs = r.needs_human.filter(x => x.url).map(x => x.url)
+  if (parts.length) lines.push(`- Waiting on fixes: ${parts.join(', ')}`)
+  const needs = r.needs_human.filter(x => x.url).map((x, i) => `[thread ${i + 1}](${x.url})`)
   if (ctx.limitReason) needs.push(`a full review over the limit (${ctx.limitReason})`)
-  if (needs.length) lines.push(`Needs you: ${needs.join(', ')}`)
-  if (r.auto_rounds_left === 0) lines.push('Automatic rounds: none left, later rounds wait for you')
-  if (r.full_pass && !r.codex.ran) lines.push(`Codex: not run (${r.codex.reason})`)
-  if (args && args.paths && args.paths.design === '') lines.push('Design: none, reviewed against the description only')
+  if (needs.length) lines.push(`- Needs you: ${needs.join(', ')}`)
+  if (r.auto_rounds_left === 0) lines.push('- Automatic rounds: none left, later rounds wait for you')
+  if (r.full_pass && !r.codex.ran) lines.push(`- Codex: not run (${r.codex.reason})`)
+  if (args && args.paths && args.paths.design === '') lines.push('- Design: none, reviewed against the description only')
   return lines.join('\n')
 }
 

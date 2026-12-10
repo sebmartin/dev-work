@@ -152,9 +152,9 @@ const reportOf = r => {
     // A review round's `at` repeats the round ("round 2", "round 2 deferral check"): drop it from the line.
     const rest = review ? String(r.at || '').replace(new RegExp(`^round ${R}\\b\\s*`), '') : null
     const where = m ? ` at task ${m[1]} of ${counted.length}` : review ? (rest ? ` at the ${rest}` : '') : ` at ${r.at}`
-    return `${prefix} paused${where}, ${range}`
+    return `- ${prefix} paused${where}, ${range}`
   }
-  if (r.status === 'failed') return `${prefix} failed at ${r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
+  if (r.status === 'failed') return `- ${prefix} failed at ${r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
   const lines = []
   if (review) {
     const outs = Object.values(r.outcome || {})
@@ -163,16 +163,16 @@ const reportOf = r => {
     const open = A.feedback.filter((f, i) => !(r.outcome || {})[f.id || `PR${R}-${i + 1}`]).length
     const addressed = outs.length - parked - surfacedN
     const comments = list([[addressed, 'addressed'], [parked, 'parked'], [surfacedN, 'surfaced'], [open, 'open']])
-    lines.push(`${prefix}: ${range}${comments ? `. Comments: ${comments}` : ''}`)
-    if (r.pr_body) lines.push('Description: updated')
+    lines.push(`- ${prefix}: ${range}${comments ? `. Comments: ${comments}` : ''}`)
+    if (r.pr_body) lines.push('- Description: updated')
     return lines.join('\n')
   }
   const built = counted.filter(t => ['done', 'kept'].includes(t.state)).length
-  lines.push(`Build: done, ${range}. Tasks: ${built} of ${counted.length}`)
+  lines.push(`- Build: done, ${range}. Tasks: ${built} of ${counted.length}`)
   const s = (r.surfaced || []).length
-  if (s) lines.push(`Needs you: ${s} surfaced decision${s === 1 ? '' : 's'}`)
+  if (s) lines.push(`- Needs you: ${s} surfaced decision${s === 1 ? '' : 's'}`)
   const left = list([[(r.deferred || []).length, 'deferred'], [(r.parked || []).length, 'parked'], [(r.declined || []).length, 'declined']])
-  if (left) lines.push(`Left out: ${left}`)
+  if (left) lines.push(`- Left out: ${left}`)
   return lines.join('\n')
 }
 // Findings still open when a question ends the run are parked, so the pause holds them.

@@ -786,28 +786,28 @@ test('a reviewed round reports in fixed lines with the commit range and no JSON'
   const { result } = await run(args, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', '', 'no')] }),
     consolidator: () => ({ ...empty, findings: [f({ severity: 'blocker', in_fixes: true })] }) })
   assert.equal(result.report, [
-    `Round 3: changes since round 2, aaaaaaa..ccccccc. Verdict: needs work`,
-    'Waiting on fixes: 🔴 1 · 🟠 1 from the review, 1 of yours',
-    'Needs you: https://github.com/o/r/pull/7#T2',
+    `- Round 3: changes since round 2, aaaaaaa..ccccccc. Verdict: needs work`,
+    '- Waiting on fixes: 🔴 1 · 🟠 1 from the review, 1 of yours',
+    '- Needs you: [thread 1](https://github.com/o/r/pull/7#T2)',
   ].join('\n'))
   assert.deepEqual(result.waiting, { review: { blocker: 1, robustness: 1, cleanup: 0 }, user: 1 })
 })
 test('a full review reports its range from the base, and why Codex did not run', async () => {
   const { result } = await run({ ...pr1, codex: { available: false, reason: 'not signed in' } })
-  assert.equal(result.report, 'Round 1: full review, bbbbbbb..ccccccc. Verdict: ready to merge\nCodex: not run (not available: not signed in)')
+  assert.equal(result.report, '- Round 1: full review, bbbbbbb..ccccccc. Verdict: ready to merge\n- Codex: not run (not available: not signed in)')
 })
 test('the report says when there is no design, when the limit was hit and when automatic rounds are used up', async () => {
   const noDesign = await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } })
-  assert.match(noDesign.result.report, /^Design: none, reviewed against the description only$/m)
+  assert.match(noDesign.result.report, /^- Design: none, reviewed against the description only$/m)
   const capped = await run({ ...later, rounds: [review(1, { full: true, at: 1 }), review(2, { full: true, at: 2 }), review(3, { at: 3 })] }, { scout: wantsFull })
-  assert.match(capped.result.report, /^Needs you: a full review over the limit \(adds a sync engine\)$/m)
-  assert.match(capped.result.report, /^Automatic rounds: none left, later rounds wait for you$/m)
+  assert.match(capped.result.report, /^- Needs you: a full review over the limit \(adds a sync engine\)$/m)
+  assert.match(capped.result.report, /^- Automatic rounds: none left, later rounds wait for you$/m)
 })
 test('a skipped round reports one line', async () => {
   const { result } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] })
-  assert.equal(result.report, 'Round 2: nothing new since round 1. Nothing posted.')
+  assert.equal(result.report, '- Round 2: nothing new since round 1. Nothing posted.')
 })
 test('a failed run reports its stage and error', async () => {
-  assert.equal((await run(pr1, { scout: () => null })).result.report, 'Review failed at scout: scout returned nothing')
-  assert.match((await run({})).result.report, /^Review failed at inputs: /)
+  assert.equal((await run(pr1, { scout: () => null })).result.report, '- Review failed at scout: scout returned nothing')
+  assert.match((await run({})).result.report, /^- Review failed at inputs: /)
 })

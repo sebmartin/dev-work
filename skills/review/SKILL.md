@@ -67,7 +67,7 @@ If any call fails before the submit, delete the pending review (`deletePullReque
 
 ## 7. Report
 
-Print the result's `report` verbatim. When a review was posted, add `Review: <link> (submitted)` or `Review: <link> (saved as a draft)`. Then add `Cost: <the duration the session measured>, <output_tokens rounded to thousands>k output tokens`. Add no JSON line. A `failed` result's `report` already names its stage and error.
+Print the result's `report` as Markdown, as it is, and never in a code block (a code block shows no links, and single newlines can run together). The only change you make to it: in the first line, turn the commit range `<from>..<to>` into a link to `https://github.com/<owner>/<repo>/pull/<n>/files/<from>..<to>` (the short SHAs as printed). When a review was posted, add the list item `- Review: [<link text>](<review URL>) (submitted)` or `- Review: [<link text>](<review URL>) (saved as a draft)`. Then add `- Cost: <the duration the session measured>, <output_tokens rounded to thousands>k output tokens`. Add no JSON line. A `failed` result's `report` already names its stage and error.
 
 ## 8. Leave
 
