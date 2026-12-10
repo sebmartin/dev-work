@@ -2,11 +2,7 @@
 // checked without starting a model. Run with: node --test tests/
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
-
-const SCRIPT = readFileSync(new URL('../workflows/review-wf.js', import.meta.url), 'utf8')
-  .replace(/^export const meta/m, 'const meta')
+import { SCRIPT, empty, run } from './review-wf-harness.mjs'
 
 const GOAL_TEXT = "The review exists to keep defects out and to stop the codebase getting worse. A defect is anything that makes the change wrong: a bug, a security hole, data at risk, or a change that doesn't do what it's meant to. Getting worse means harder or riskier to change later: weaker tests, stale docs, needless complexity, or code that drifts from the repository's patterns. Improving code the PR didn't touch is not this review's job. Never measure the review by how many findings it has."
 
@@ -27,36 +23,10 @@ function thread(id, firstMark, replies, { resolved = false, by = null } = {}, fi
     comments: [{ author: firstAuthor, created_at: iso(0.5), mark: firstMark }, ...(replies || []).map(r => ({ author: r.author, created_at: iso(r.at), mark: r.mark ?? null }))] }
 }
 
-// What each agent returns, by label, unless a test overrides it. Later tasks add to these.
-const empty = { findings: [], refuted: [], covered: [], human_replies: [], note: '' }
-const defaults = {
-  scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['correctness', 'quality'], full_pass: false, reason: '' }),
-  lens: () => ({ findings: [] }),
-  consolidator: () => empty,
-  codex: () => ({ exit_code: 0, output: JSON.stringify({ findings: [] }), stderr: '' }),
-  verifier: () => ({ threads: [] }),
-  'fix-review': () => ({ findings: [] }),
-}
 // A consolidated finding, and a raw finding as a lens returns it.
 const f = over => ({ sources: ['correctness-1'], path: 'a.js', line: 3, location: 'a.js:3', severity: 'robustness', headline: 'H', lenses: ['correctness'], verdict: 'CONFIRMED', mechanism: 'M', failure_scenario: 'FS', fix: 'FX', in_fixes: false, post: false, ...over })
 const rawF = over => ({ file: 'a.js', line: 3, headline: 'H', severity: 'robustness', lens: 'correctness', mechanism: 'M', failure_scenario: 'FS', fix: 'FX', ...over })
 const cx = over => ({ file: 'a.js', line: 3, headline: 'H', severity: 'robustness', lens: 'codex', mechanism: 'M', failure_scenario: 'FS', fix: 'FX', ...over })
-const kind = label => (label.startsWith('lens-') ? 'lens' : label)
-
-async function run(args, overrides = {}) {
-  const calls = []
-  const agent = async (prompt, opts) => {
-    calls.push({ label: opts.label, prompt, opts })
-    const respond = overrides[opts.label] || overrides[kind(opts.label)] || defaults[opts.label] || defaults[kind(opts.label)] || (() => null)
-    return respond(prompt, opts.label, calls)
-  }
-  const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
-  const budget = { spent: () => 4321 }
-  const context = vm.createContext({ args, agent, parallel, phase: () => {}, log: () => {}, budget })
-  const result = await vm.runInContext(`(async () => {\n${SCRIPT}\n})()`, context)
-  // The result comes from another realm; a JSON round trip makes it plain data for the assertions.
-  return { result: JSON.parse(JSON.stringify(result)), calls, prompt: label => (calls.find(c => c.label === label) || {}).prompt }
-}
 
 test('launched without the skill\'s inputs it fails at once and runs no agent', async () => {
   for (const args of [undefined, {}, { ...pr1, logins: [] }, { ...pr1, pr: { ...pr1.pr, head: 'main' } }, { ...pr1, threads: undefined }]) {
