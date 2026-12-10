@@ -113,14 +113,37 @@ test('round 1 is one COMMENT review on the user\'s own PR: findings inline, mark
   assert.equal(r.event, 'COMMENT'); assert.equal(r.commit, sha('c')); assert.equal(r.comments.length, 1)
   assert.deepEqual([r.comments[0].path, r.comments[0].line], ['a.js', 3])
   assert.match(r.comments[0].body, /^🟠 \*\*H\*\* · `a\.js:3` · correctness · CONFIRMED\n\n\*\*Mechanism\.\*\* M\n\n\*\*Failure scenario\.\*\* FS\n\n\*\*Fix\.\*\* FX/)
-  assert.match(r.comments[0].body, /<!-- dev-work:review round=1 -->$/)
+  assert.match(r.comments[0].body, /<!-- dev-work:review round=1 severity=robustness -->$/)
   assert.match(r.body, /^\*\*Round 1: full review\.\*\*/); assert.match(r.body, /Another round is needed: 0 🔴, 1 🟠 waiting on fixes\./)
-  assert.match(r.body, /Reviewed by agents with \[dev-work\]\(https:\/\/github\.com\/sebmartin\/dev-work\)\.\n\n<!-- dev-work:review round=1 full=true status=reviewed verdict=needs_work auto_rounds_left=2 -->$/)
+  assert.match(r.body, /Reviewed by agents with \[dev-work\]\(https:\/\/github\.com\/sebmartin\/dev-work\)\.\n\n<!-- dev-work:review round=1 full=true verdict=needs_work auto_rounds_left=2 -->$/)
   assert.doesNotMatch(r.body, /\*\*H\*\*/)   // the summary never repeats a finding
   assert.deepEqual([result.status, result.verdict, result.round, result.full_pass, result.auto_rounds_left, result.open], ['reviewed', 'needs_work', 1, true, 2, { blocking: 0, should_fix: 1 }])
   assert.equal('done' in result, false)
 })
 
+test('a finding\'s comment carries its severity in the marker, and keeps its emoji', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'blocker' })] }) })
+  assert.match(result.review.comments[0].body, /^🔴 /); assert.match(result.review.comments[0].body, /<!-- dev-work:review round=1 severity=blocker -->$/)
+})
+test('each verifier reply carries its reply field and keeps its bold prefix', async () => {
+  const cases = [['resolve', 'fix', 'a.js:5', 'settled', /^\*\*✅ Settled:\*\*/], ['still_wrong', 'fix', '', 'still_open', /^\*\*Still open:\*\*/], ['push_back', 'decline', '', 'pushback', /^\*\*Pushback:\*\*/]]
+  for (const [action, basis, ev, field, prefix] of cases) {
+    const { result } = await run(later, { verifier: () => ({ threads: [v('T1', action, basis, ev, 'x')] }) })
+    assert.match(result.review.replies[0].body, prefix); assert.match(result.review.replies[0].body, new RegExp(`<!-- dev-work:review round=2 reply=${field} -->$`))
+  }
+})
+test('a reply in a teammate\'s thread carries the plain marker', async () => {
+  const withHuman = { ...pr1, threads: [thread('H1', null, [], {}, 'stranger')] }
+  const { result } = await run(withHuman, { consolidator: () => ({ ...empty, human_replies: [{ thread: 'H1', reply: 'see a.js:2' }] }) })
+  assert.match(result.review.replies[0].body, /<!-- dev-work:review round=1 -->$/)
+})
+test('a round written by this run is read back the same way by the next run', async () => {
+  const r1 = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'robustness' })] }) })
+  const next = { ...pr1, since: sha('c'), pr: { ...pr1.pr, head: sha('d') }, rounds: [{ author: 'seb', commit: sha('c'), submitted_at: iso(1), created_at: iso(1), mark: r1.result.review.body.match(/<!--[^>]*-->$/)[0] }],
+    threads: [thread('T1', r1.result.review.comments[0].body.match(/<!--[^>]*-->$/)[0], [])] }
+  const { result } = await run(next)
+  assert.equal(result.round, 2); assert.deepEqual(result.open, { blocking: 0, should_fix: 1 })
+})
 test('on someone else\'s PR the round is a pending draft that resolves nothing', async () => {
   const { result } = await run({ ...pr1, pr: { ...pr1.pr, author: 'stranger' } })
   assert.equal(result.review.event, 'PENDING'); assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.review.unresolve, [])
@@ -279,7 +302,7 @@ test('a develop reply whose marker carries status=pending_review is develop\'s',
 test('a fix that holds resolves the thread on the user\'s PR with a settled reply citing file:line', async () => {
   const { result, prompt } = await run(later, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'Now checked.')] }) })
   assert.deepEqual(result.review.resolve, ['T1'])
-  assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\* Now checked\..*a\.js:5[\s\S]*<!-- dev-work:review round=2 -->$/)
+  assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\* Now checked\..*a\.js:5[\s\S]*<!-- dev-work:review round=2 reply=settled -->$/)
   assert.match(prompt('verifier'), /^- T1$/m)
 })
 test('a resolve without file:line evidence leaves the thread open and says nothing', async () => {
@@ -441,7 +464,7 @@ test('a full pass in round 3 restarts the count and says so in the recap', async
   const { result } = await run(three, { scout: wantsFull, verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', 'a.js:4', 'no')] }) })
   assert.equal(result.verdict, 'needs_work'); assert.equal(result.auto_rounds_left, 2); assert.doesNotMatch(result.review.body, /automatic rounds/)
   assert.match(result.review.body, /Ran a full re-review because adds a sync engine; the round count restarts\./)
-  assert.match(result.review.body, /round=3 full=true status=reviewed verdict=needs_work auto_rounds_left=2 -->$/)
+  assert.match(result.review.body, /round=3 full=true verdict=needs_work auto_rounds_left=2 -->$/)
 })
 test('only a marker with full=true counts as a full pass', async () => {
   const nonFull = { ...later, rounds: [review(1, { full: false, at: 1, commit: sha('a') }), review(2, { full: false, at: 2, commit: sha('a') })] }

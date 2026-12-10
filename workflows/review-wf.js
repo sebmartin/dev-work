@@ -37,7 +37,8 @@ export const meta = {
 // review-output.schema.json), Apache-2.0.
 
 const GOAL = "The review exists to keep defects out and to stop the codebase getting worse. A defect is anything that makes the change wrong: a bug, a security hole, data at risk, or a change that doesn't do what it's meant to. Getting worse means harder or riskier to change later: weaker tests, stale docs, needless complexity, or code that drifts from the repository's patterns. Improving code the PR didn't touch is not this review's job. Never measure the review by how many findings it has."
-const MARK = n => `<!-- dev-work:review round=${n} -->`
+// The marker a reviewer writes into its own comments: the round, then any fields (severity=, reply=) in the order given.
+const MARK = (n, fields = {}) => `<!-- dev-work:review round=${n}${Object.entries(fields).map(([k, v]) => ` ${k}=${v}`).join('')} -->`
 // A marker may carry more fields after the round (the summary's does), so these match any of them.
 const REVIEW_RE = /<!-- dev-work:review round=(\d+)\b[^>]*-->/
 const DEVELOP_RE = /<!-- dev-work:develop round=(\d+)\b[^>]*-->/
@@ -420,7 +421,7 @@ const applyAnswers = answers => {
   const pending = new Map(toVerify().map(t => [t.id, t]))
   const given = new Map(list(answers).filter(x => isStr(x.id) && pending.has(x.id)).map(x => [x.id, x]))
   const out = { replies: [], resolve: [], unresolve: [], states: [], needsHuman: [], settled: 0 }
-  const mark = `\n\n${MARK(S.round)}`
+  const mark = state => `\n\n${MARK(S.round, { reply: state })}`
   const opener = t => (t.comments[0].kind === 'user' ? 'user' : 'review')
   const says = (t, action) => {
     const v = given.get(t.id) || {}
@@ -448,19 +449,19 @@ const applyAnswers = answers => {
     if (!s) action = 'none'
     else if (action === 'resolve') {
       const cite = v.basis === 'user' ? '' : ` (${v.evidence.trim()})`
-      out.replies.push({ thread: t.id, body: `${SETTLED} ${s.reply}${cite}${mark}` })
+      out.replies.push({ thread: t.id, body: `${SETTLED} ${s.reply}${cite}${mark('settled')}` })
       if (S.mine && !t.resolved) out.resolve.push(t.id)
       out.settled++
       state = 'closed'
     } else if (action === 'still_wrong') {
-      out.replies.push({ thread: t.id, body: `${STILL} ${s.reply}${mark}` })
+      out.replies.push({ thread: t.id, body: `${STILL} ${s.reply}${mark('still_open')}` })
       if (S.mine && t.resolved) out.unresolve.push(t.id)
       state = 'open'
     } else if (action === 'push_back') {
-      out.replies.push({ thread: t.id, body: `${PUSHBACK} ${s.reply}${mark}` })
+      out.replies.push({ thread: t.id, body: `${PUSHBACK} ${s.reply}${mark('pushback')}` })
       state = 'open'
     } else if (action === 'needs_person') {
-      out.replies.push({ thread: t.id, body: `${NEEDS} ${s.reply}${mark}` })
+      out.replies.push({ thread: t.id, body: `${NEEDS} ${s.reply}${mark('needs_person')}` })
       needs(t, s.reply)
       state = 'needs_person'
     } else action = 'none'
@@ -663,7 +664,7 @@ const render = (f, round) => {
   const parts = [`${SEV[f.severity]} **${f.headline}** · \`${f.location}\`${lenses} · ${f.verdict}`, `**Mechanism.** ${f.mechanism}`]
   if (f.severity !== 'cleanup' || (isStr(f.failure_scenario) && f.failure_scenario.trim())) parts.push(`**Failure scenario.** ${f.failure_scenario}`)
   parts.push(`**Fix.** ${f.fix}`)
-  parts.push(MARK(round))
+  parts.push(MARK(round, { severity: f.severity }))
   return parts.join('\n\n')
 }
 
@@ -672,7 +673,7 @@ const statusLike = s => /Another round is needed|Found nothing left to address|a
 
 // The review's body. Its status is written here, never by an agent.
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
-const summaryMark = ({ round, fullPass, verdict, left }) => `<!-- dev-work:review round=${round} full=${fullPass} status=reviewed verdict=${verdict} auto_rounds_left=${left} -->`
+const summaryMark = ({ round, fullPass, verdict, left }) => `<!-- dev-work:review round=${round} full=${fullPass} verdict=${verdict} auto_rounds_left=${left} -->`
 const summary = ({ round, fullPass, since, verdict, fixable, minorOpen, waiting, droppedMinor, note, limit, reason, rounds, left, settled = 0, found = {} }) => {
   // The needs_work line counts only threads waiting on a fix; parked ones are listed as waiting on a person.
   const b = fixable.blocking, s = fixable.should_fix
