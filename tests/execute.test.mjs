@@ -56,7 +56,7 @@ const start = { design: 'THE-DESIGN', inputs: [{ name: 'cases.json', description
 test('a start runs every stage to done and returns what develop reads', async () => {
   const { result, calls } = await run(start)
   assert.equal(result.status, 'done')
-  for (const key of ['final_head', 'plan', 'pr_title', 'pr_body', 'follow_ups', 'rulings', 'parked', 'backlog', 'dropped', 'rerouted', 'pr_notes', 'open_findings', 'surfaced', 'tasks', 'report']) assert.ok(key in result, `result has ${key}`)
+  for (const key of ['final_head', 'plan', 'pr_title', 'pr_body', 'follow_ups', 'rulings', 'backlog', 'dropped', 'rerouted', 'pr_notes', 'open_findings', 'tasks', 'report']) assert.ok(key in result, `result has ${key}`)
   assert.equal(result.pr_title, 'PR-TITLE')
   assert.deepEqual(calls.map(c => c.label), ['plan', 'pre-flight', 'implement-1', 'review-1', 'implement-2', 'review-2', 'final-review', 'write-up'])
 })
@@ -89,7 +89,7 @@ test('a failed run returns the plan, each task\'s outcome, the rulings and the f
   assert.deepEqual(result.tasks.map(t => [t.task, t.state]), [[1, 'done'], [2, 'in progress']])
   assert.equal(result.tasks[1].commits, `${sha('a').slice(0, 7)}..${sha('b').slice(0, 7)}`)
   assert.match(result.rulings.join('\n'), /PREFLIGHT-RULING/)
-  for (const key of ['backlog', 'dropped', 'rerouted', 'pr_notes', 'open_findings', 'parked']) assert.ok(Array.isArray(result[key]), key)
+  for (const key of ['backlog', 'dropped', 'rerouted', 'pr_notes', 'open_findings']) assert.ok(Array.isArray(result[key]), key)
   for (const key of ['deferred', 'declined', 'verdicts']) assert.ok(!(key in result), key)
 })
 
@@ -118,14 +118,16 @@ test('a review finding gets a fix round and a re-review', async () => {
 
 test('a finding marked addressed without evidence stays open', async () => {
   const noEvidence = { 're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9][\w-]*) \(/gm)].map(m => ({ id: m[1], addressed: true, evidence: '' })), new_findings: [], out_of_scope: [] }),
-    'breaker-1': () => ({ decisions: [{ id: 'T1-1', decision: 'park', ruling: 'parked' }], rulings: [] }) }
+    'task-1-case': () => ({ items: [] }), 'task-1-arbiter': () => ({ items: [] }) }
   const { calls } = await run(start, { ...oneFinding, ...noEvidence })
   const labels = calls.map(c => c.label)
   assert.ok(labels.includes('task-1-fix-r2'), 'a second fix round runs')
-  assert.ok(labels.includes('breaker-1'), 'the breaker rules on it after the cap')
+  assert.ok(labels.includes('task-1-case'), 'the builder states its case after the cap')
 })
 
 const asking = { question: 'Keep the old flag?', reason: 'expensive to reverse', why: 'w', if_guessed: 'users lose settings', options: ['keep', 'drop'], recommendation: 'keep' }
+// Stand-ins that hold the finding: the builder doesn't dispute it and the arbiter has nothing to accept.
+const held1 = label => ({ [`${label}-case`]: () => ({ items: [{ id: 'T1-1', dispute: false, severity: '', likelihood: '', reason: 'ran out of rounds' }] }), [`${label}-arbiter`]: () => ({ items: [] }) })
 const blocked = (p, label) => ({ status: 'BLOCKED', head_sha: sha('b'), summary: 'stuck', report: 'stuck', red: 'not applicable: blocked' })
 
 test('a ruler question at a task pauses the run and keeps everything done so far', async () => {
@@ -201,18 +203,18 @@ test('a failed review round returns well-formed state', async () => {
   assert.deepEqual(result.tasks, [])
 })
 
-test('a question in a review round pauses it with the round and its feedback', async () => {
+test('a held finding in a review round pauses it with the round and its feedback', async () => {
   const { result, calls } = await run(round, {
-    're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }),
-    'round-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
+    're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...held1('round-1') })
   assert.equal(result.status, 'paused')
   assert.equal(result.round, 1)
   assert.deepEqual(result.feedback, round.feedback)
+  assert.equal(result.held[0].id, 'PR1-1')
   assert.ok(!calls.some(c => c.label === 'round-1-write-up'))
 })
 
 const replanArgs = { ...start, replan: { source: 'paused', plan: 'OLD-PLAN', tasks: [{ task: 1, title: 'one', state: 'done', commits: 'aaaaaaa..bbbbbbb' }],
-  rulings: ['Ruling: OLD; why: w; cost if wrong: c'], backlog: ['OLD-BACKLOG'], open_findings: ['OLD-OPEN'], parked: [], decision: 'THE-DECISION', head: sha('d') } }
+  rulings: ['Ruling: OLD; why: w; cost if wrong: c'], backlog: ['OLD-BACKLOG'], open_findings: ['OLD-OPEN'], decision: 'THE-DECISION', head: sha('d') } }
 const replanned = () => ({ overview: 'OVERVIEW', global_constraints: 'GC', review_focus: 'RF', assumptions: [], follow_ups: [], tasks: [
   { n: 1, title: 'one', text: 'TASK ONE', disposition: 'kept', reason: 'still right', from: 1 },
   { n: 2, title: 'two', text: 'TASK TWO', disposition: 'revised', reason: 'flag changes' },
@@ -261,7 +263,7 @@ test('a re-plan after a failed re-plan still shows the planner the decision that
 })
 
 test('a re-plan from the saved plan alone treats every task as unverified', async () => {
-  const { prompt } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], parked: [], decision: '', head: sha('d') } }, { plan: replanned })
+  const { prompt } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], decision: '', head: sha('d') } }, { plan: replanned })
   assert.match(prompt('plan'), /unverified/)
 })
 
@@ -306,26 +308,66 @@ test('a re-plan without a valid head fails before planning', async () => {
 
 const noEvidenceRe = { 're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9][\w-]*) \(/gm)].map(m => ({ id: m[1], addressed: true, evidence: '' })), new_findings: [], out_of_scope: [] }) }
 
-test('a question from the task breaker parks the findings still open', async () => {
-  const { result } = await run(start, { ...oneFinding, ...noEvidenceRe, 'breaker-1': () => ({ decisions: [], rulings: [], question: asking }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.open_findings.join('\n'), /T1 T1-1: .*open when the run paused/)
+const stuck = { review: (p, l) => l === 'review-1' ? ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F()], polish: [], pr_notes: [] }) : defaultsReview(),
+  're-review': () => ({ results: [{ id: 'T1-1', addressed: false, evidence: '' }], new_findings: [], out_of_scope: [] }) }
+const dispute = (sev, lik, reason = 'BUILDER-WHY', label = 'task-1', id = 'T1-1') => ({ [`${label}-case`]: () => ({ items: [{ id, dispute: true, severity: sev, likelihood: lik, reason }] }) })
+const verdict = (accept, reason, label = 'task-1', id = 'T1-1') => ({ [`${label}-arbiter`]: () => ({ items: [{ id, accept, reason }] }) })
+test('a blocked finding open at the cap goes to the builder\'s case, then the arbiter, once', async () => {
+  const { calls } = await run(start, { ...stuck, ...dispute('high', 'remote', 'needs a hand-edited file'), ...verdict(true, 'agreed') })
+  assert.equal(calls.filter(c => c.label === 'task-1-case').length, 1); assert.equal(calls.filter(c => c.label === 'task-1-arbiter').length, 1)
+  assert.match(calls.find(c => c.label === 'task-1-arbiter').prompt, /needs a hand-edited file/)
+  assert.equal(calls.find(c => c.label === 'task-1-arbiter').opts.model, 'opus')
+  assert.equal(calls.find(c => c.label === 'task-1-arbiter').opts.effort, 'high')
 })
-
-test('a question from the final breaker parks the findings still open', async () => {
-  const { result } = await run(start, { ...noEvidenceRe,
-    'final-review': () => ({ summary: 's', ready: 'No', findings: [F({ id: 'F-1', text: 'broken thing' })], polish: [], pr_notes: [] }),
-    'final-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
+test('an accepted dispute re-routes the finding with both reasons and reaches the write-up', async () => {
+  const { result, prompt } = await run(start, { ...stuck, ...dispute('high', 'remote'), ...verdict(true, 'ARBITER-WHY') })
+  assert.equal(result.status, 'done'); assert.match(result.rerouted[0], /raised/); assert.match(prompt('write-up'), /BUILDER-WHY[\s\S]*ARBITER-WHY|ARBITER-WHY[\s\S]*BUILDER-WHY/)
+  assert.match(result.rerouted[0], /T1 T1-1 \(high, likely → raised: high, remote\)/)
+})
+test('an accepted dispute that routes to the backlog is also recorded there', async () => {
+  const { result } = await run({ ...start, design: 'Robustness: personal\n\nD' }, { ...stuck, ...dispute('medium', 'remote'), ...verdict(true, 'a') })
+  assert.equal(result.status, 'done'); assert.equal(result.backlog.length, 1); assert.match(result.rerouted[0], /backlog/)
+})
+test('a held finding pauses the run with both sides\' arguments', async () => {
+  const { result } = await run(start, { ...stuck, ...dispute('low', 'remote'), ...verdict(false, 'ARBITER-WHY') })
+  assert.equal(result.status, 'paused'); assert.match(result.question.why, /BUILDER-WHY/); assert.match(result.question.why, /ARBITER-WHY/); assert.equal(result.held[0].id, 'T1-1')
+  assert.equal(result.question.reason, 'expensive to reverse'); assert.equal(result.question.options.length, 3)
+  assert.match(result.question.question, /still blocked after the fix rounds/); assert.match(result.open_findings.join('\n'), /T1 T1-1: .*open when the run paused/)
+})
+test('a finding the builder doesn\'t dispute, or the arbiter skips, is held', async () => {
+  const { result } = await run(start, { ...stuck, ...held1('task-1') })
   assert.equal(result.status, 'paused')
+  const b = await run(start, { ...stuck, ...dispute('high', 'remote'), 'task-1-arbiter': () => ({ items: [] }) })
+  assert.equal(b.result.status, 'paused')
+})
+test('a dispute whose new values still route to blocked is held', async () => {
+  const { result } = await run(start, { ...stuck, ...dispute('medium', 'plausible', 'r'), ...verdict(true, 'a') })
+  assert.equal(result.status, 'paused')
+})
+test('a failed case agent fails the run', async () => {
+  const { result } = await run(start, { ...stuck, 'task-1-case': () => null })
+  assert.equal(result.status, 'failed')
+})
+test('the final review pauses on a held finding', async () => {
+  const { result } = await run(start, { ...noEvidenceRe, 'final-review': () => ({ summary: 's', ready: 'No', findings: [F({ id: 'F-1', text: 'broken thing' })], polish: [], pr_notes: [] }),
+    'final-case': () => ({ items: [{ id: 'F-1', dispute: true, severity: 'low', likelihood: 'remote', reason: 'BUILDER-WHY' }] }), 'final-arbiter': () => ({ items: [{ id: 'F-1', accept: false, reason: 'ARBITER-WHY' }] }) })
+  assert.equal(result.status, 'paused'); assert.equal(result.held[0].id, 'F-1'); assert.match(result.question.why, /ARBITER-WHY/)
   assert.match(result.open_findings.join('\n'), /final F-1: broken thing.*open when the run paused/)
 })
-
-test('a question from the round breaker parks the findings still open', async () => {
-  const { result } = await run(round, {
-    're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }),
-    'round-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.open_findings.join('\n'), /round 1 PR1-1: rename x.*open when the run paused/)
+test('a review round pauses on a held finding', async () => {
+  const { result } = await run({ ...round, round: 2, feedback: [{ id: 'PR2-1', text: 'rename x' }] }, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }),
+    'round-2-case': () => ({ items: [{ id: 'PR2-1', dispute: false, severity: '', likelihood: '', reason: 'BUILDER-WHY' }] }), 'round-2-arbiter': () => ({ items: [] }) })
+  assert.equal(result.status, 'paused'); assert.equal(result.held[0].id, 'PR2-1'); assert.match(result.open_findings.join('\n'), /round 2 PR2-1: rename x.*open when the run paused/)
+})
+test('a review round re-routes an accepted dispute and writes it up', async () => {
+  const { result } = await run(round, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...dispute('high', 'remote', 'BUILDER-WHY', 'round-1', 'PR1-1'), ...verdict(true, 'a', 'round-1', 'PR1-1') })
+  assert.equal(result.status, 'done'); assert.match(result.rerouted[0], /round 1 PR1-1/); assert.match(result.outcome['PR1-1'], /re-routed/)
+  assert.equal('held' in result, false)
+})
+test('no breaker, park, carry or surface remains', () => { assert.doesNotMatch(SCRIPT, /breaker|'park'|'carry'|'surface'|surfaced|parked/) })
+test('parked, surfaced and carried are not in the result', async () => {
+  const { result } = await run(start)
+  for (const k of ['parked', 'surfaced', 'carried']) assert.ok(!(k in result), k)
 })
 
 const importantInTwo = { 'review-2': () => ({ spec_verdict: 'fail', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F({ id: 'T2-1', text: 'rejected code', case: 'users lose drafts' })], polish: [], pr_notes: [] }) }
@@ -477,13 +519,8 @@ test('the re-plan schema requires from on no task', async () => {
 })
 
 test('a re-plan from the saved plan alone still accepts kept from the planner', async () => {
-  const { calls } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], parked: [], decision: '', head: sha('d') } }, { plan: replanned })
+  const { calls } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], decision: '', head: sha('d') } }, { plan: replanned })
   assert.ok(!calls.some(c => c.label === 'implement-1'))
-})
-
-test('findings the earlier run surfaced for a human carry into the re-plan', async () => {
-  const { result } = await run({ ...replanArgs, replan: { ...replanArgs.replan, surfaced: ['F-2: needs a human'] } }, { plan: replanned })
-  assert.match(result.surfaced.join('\n'), /before the re-plan: F-2: needs a human/)
 })
 
 test('a failure during the final fix keeps the findings it was fixing', async () => {
@@ -512,13 +549,6 @@ test('a build report lists what was left out', async () => {
     findings: [F({ id: 'F-1', severity: 'low', likelihood: 'plausible', text: 'nit' })], polish: [], pr_notes: [] }) })
   assert.match(result.report, /^- For later: 1$/m); assert.doesNotMatch(result.report, /Needs you|Left out/)
 })
-test('a build report says how many decisions were surfaced', async () => {
-  const { result } = await run(start, {
-    'final-review': () => ({ summary: 'S', ready: 'With fixes', findings: [F({ id: 'F-1' })], polish: [], pr_notes: [] }),
-    'final-re-review': () => ({ results: [{ id: 'F-1', addressed: false, evidence: '' }], new_findings: [], out_of_scope: [] }),
-    'final-breaker': () => ({ decisions: [{ id: 'F-1', decision: 'surface', ruling: 'r' }], rulings: [] }) })
-  assert.match(result.report, /^- Needs you: 1 surfaced decision$/m)
-})
 test('a review round reports its comments by outcome and whether the description changed', async () => {
   const round = { ...start, feedback: [{ id: 'PR1-1', text: 'a' }, { id: 'PR1-2', text: 'b' }], round: 1, pr: 'DESC', head: sha('d') }
   const { result } = await run(round, { 'round-1-write-up': () => ({ replies: [], pr_body: 'NEW' }) })
@@ -531,7 +561,7 @@ test('a paused build reports the task it stopped at out of the plan\'s tasks', a
 })
 test('a paused review round does not repeat its round in the report', async () => {
   const rd = { ...round, feedback: [{ id: 'PR2-1', text: 'rename x' }], round: 2 }
-  const a = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), 'round-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
+  const a = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...held1('round-2') })
   assert.equal(a.result.status, 'paused'); assert.match(a.result.report, /^- Review round 2 paused, fffffff\.\.[0-9a-f]{7}/)
 })
 test('a failed build reports its stage, range and error', async () => {

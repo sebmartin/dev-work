@@ -14,9 +14,9 @@ export const meta = {
 //   round, pr    the round number and the PR's current description
 //   head         for a review round: the branch's commit id before the round
 //   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog,
-//                open_findings, parked, surfaced, decision, head }. source is 'paused' or 'failed' when the earlier run's
-//                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog,
-//                open_findings, parked and surfaced are empty); decision is the decision-log text added since the pause, or
+//                open_findings, decision, head }. source is 'paused' or 'failed' when the earlier run's
+//                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog
+//                and open_findings are empty); decision is the decision-log text added since the pause, or
 //                ''; head is the branch's current commit. Each planned task comes back kept, revised, new or dropped,
 //                and only revised and new tasks are built.
 //
@@ -143,9 +143,9 @@ const unreviewed = ({ raised, polish }) => !(raised.length || polish.length) ? '
   : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}`
 const same = (a, b) => !!a && !!b && a === b
 
-const rulings = [], parked = [], surfaced = [], carry = []
+const rulings = []
 // backlog: for later, offered as todos at close. dropped: the run's record only. rerouted: findings the arbiter
-// re-routed (filled from Task 9 on). pr_notes: stale pull request text, for the write-up. open_findings: what was
+// re-routed. pr_notes: stale pull request text, for the write-up. open_findings: what was
 // open when the run paused or failed. openBefore: what was open when the run before a re-plan ended; the planner
 // sees it, and it is carried only by a run that pauses or fails again, so a done run never lists it as open.
 const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = [], openBefore = []
@@ -174,8 +174,6 @@ if (RP) {
   rule(...(RP.rulings || []).map(x => `Before the re-plan: ${x}`))
   backlog.push(...(RP.backlog || []).map(x => `before the re-plan: ${x}`))
   openBefore.push(...(RP.open_findings || []).map(x => `before the re-plan: ${x}`))
-  parked.push(...(RP.parked || []).map(x => `before the re-plan: ${x}`))
-  surfaced.push(...(RP.surfaced || []).map(x => `before the re-plan: ${x}`))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
 // A task counts as kept only if the earlier run's outcomes show the task it names in `from` built and reviewed
@@ -216,7 +214,7 @@ const result = (status, extra = {}) => {
   if (openNow && (status === 'failed' || status === 'paused')) recordOpen(openNow.prefix, openNow.items, status)
   openNow = null
   const open = status === 'failed' || status === 'paused' ? [...openBefore, ...open_findings] : open_findings
-  const obj = { status, head: branchHead, plan: planText, tasks, rulings, parked, surfaced, backlog, dropped, rerouted, pr_notes, open_findings: open, carried: carry,
+  const obj = { status, head: branchHead, plan: planText, tasks, rulings, backlog, dropped, rerouted, pr_notes, open_findings: open,
     ...(RP && plan ? { replan_counts: replanCounts() } : {}), ...extra }
   return { ...obj, report: reportOf(obj) }
 }
@@ -241,18 +239,16 @@ const reportOf = r => {
   if (review) {
     const outs = Object.values(r.outcome || {})
     const kind = p => outs.filter(o => String(o).startsWith(p)).length
-    const parked = kind('park:'), surfacedN = kind('surface:')
+    const rerouted = kind('re-routed')
     const open = A.feedback.filter((f, i) => !(r.outcome || {})[f.id || `PR${R}-${i + 1}`]).length
-    const addressed = outs.length - parked - surfacedN
-    const comments = list([[addressed, 'addressed'], [parked, 'parked'], [surfacedN, 'surfaced'], [open, 'open']])
+    const addressed = outs.length - rerouted
+    const comments = list([[addressed, 'addressed'], [rerouted, 're-routed'], [open, 'open']])
     lines.push(`- ${prefix}: ${range}${comments ? `. Comments: ${comments}` : ''}`)
     if (r.pr_body) lines.push('- Description: updated')
     return lines.join('\n')
   }
   const built = counted.filter(t => ['done', 'kept'].includes(t.state)).length
   lines.push(`- Build: done, ${range}. Tasks: ${built} of ${counted.length}`)
-  const s = (r.surfaced || []).length
-  if (s) lines.push(`- Needs you: ${s} surfaced decision${s === 1 ? '' : 's'}`)
   const later = (r.backlog || []).length
   if (later) lines.push(`- For later: ${later}`)
   return lines.join('\n')
@@ -530,7 +526,7 @@ Write every decision as "Ruling: <what you decided>; why: <why>; cost if wrong: 
 // up), each followed by a scoped re-review of the blocked findings only. Raised findings and polish ride along as a
 // second list the fixer fixes or declines, never re-reviewed. What a re-review reports is routed with `prefix`:
 // blocked joins the open findings, raised the next round's second list. Returns the blocked findings still open, the
-// new head, and the raised findings and polish no fixer has been given yet.
+// new head, the fix reports, and the raised findings and polish no fixer has been given yet.
 const fixLoop = async ({ open, raised = [], polish = [], head, model, label, phase, fixPrompt, task, constraints, focus, idPrefix, prefix, onRound, track = () => {} }) => {
   const reports = []
   let extra = { raised, polish }
@@ -539,14 +535,14 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, label, pha
   for (let round = 1; open.length && round <= CAP; round++) {
     const fixBase = head, fixModel = round <= 3 ? model : up(model)
     const fix = await ag(fixPrompt(round, reports, open, extra), { label: `${label}-fix-r${round}`, phase, schema: IMPL, model: fixModel, effort: effort(fixModel) })
-    if (!fix) return { open, head, failed: `${label} fix round ${round}` }
+    if (!fix) return { open, head, reports, failed: `${label} fix round ${round}` }
     extra = { raised: [], polish: [] }
     head = branchHead = fix.head_sha
     reports.push(`Fix round ${round}:\n${fix.report}`)
     show()
     const rr = await ag(reReviewPrompt({ task, constraints, focus, findings: fmt(open), reports: reports.join('\n\n'), fixBase, head, idPrefix: `${idPrefix}R${round}-` }),
       { label: `${label}-re-review-r${round}`, phase, schema: REREVIEW, model: 'sonnet', effort: 'medium' })
-    if (!rr) return { open, head, failed: `${label} re-review round ${round}` }
+    if (!rr) return { open, head, reports, failed: `${label} re-review round ${round}` }
     // A finding counts as addressed only if the re-review says so: one it skips stays open.
     const addressed = closed(rr)
     const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], prefix)
@@ -554,10 +550,10 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, label, pha
     extra.raised = found.raised
     show()
     onRound(round)
-    // A fix agent that couldn't proceed ends the loop; the breaker rules on what's left.
+    // A fix agent that couldn't proceed ends the loop; the builder's case and the arbiter rule on what's left.
     if (fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') { open = open.map(f => ({ ...f, text: `${f.text} (the fix agent reported ${fix.status}: ${fix.summary})` })); show(); break }
   }
-  return { open, head, ...extra }
+  return { open, head, reports, ...extra }
 }
 
 // Raised findings and polish no fix round took: one implementer call fixes or declines them, with no re-review.
@@ -584,17 +580,74 @@ ${list}
 
 Return in report, per item, what changed or why you declined it, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed.`
 
-// The breaker: adjudicate findings still open after the cap.
-const breaker = async (context, open, choices, label, phase) => {
-  const r = await ruler(`${context} Adjudicate each open finding: park it (the reviewer is wrong or the point is contestable, or it is real but nothing downstream builds on it), or ${choices === 'carry' ? 'if it is real and load-bearing, rule on the smallest change that unblocks the dependent work; that ruling is carried into later tasks' : 'if it is real and load-bearing, rule on it; those are surfaced to the user'}.
-${fmt(open)}`,
-    obj({ decisions: arr(obj({ id: str, decision: { type: 'string', enum: ['park', choices] }, ruling: str })), ...RULINGS }, ['decisions', 'rulings']), label, phase)
-  if (r) {
-    const decided = new Set(r.decisions.map(d => d.id))
-    open.filter(f => !decided.has(f.id)).forEach(f => r.decisions.push({ id: f.id, decision: choices === 'carry' ? 'carry' : 'surface', ruling: 'No ruling was returned for this finding; it stays open.' }))
+// What is left when the fix rounds end with blocked findings open. The builder, who has just tried, either disputes a
+// finding with a severity and likelihood and a reason, or says what stopped the fix. An independent arbiter, who wrote
+// neither the finding nor the fix, rules once on each dispute. A finding is re-routed only when the builder disputed it
+// with both values, the arbiter accepted, and the new values do not route to blocked; everything else is held, and the
+// caller pauses the run on the held ones with both sides' arguments.
+const CASE = obj({ items: arr(obj({ id: str, dispute: bool, severity: oneOf([...SEVERITY_VALUES, '']), likelihood: oneOf([...LIKELIHOOD_VALUES, '']), reason: str })) })
+const ARBITER = obj({ items: arr(obj({ id: str, accept: bool, reason: str })) })
+const READ_ONLY = 'Read the code as needed; change nothing, and do not spawn a subagent.'
+const arbitrate = async ({ open, reports, label, phase, prefix, model = 'sonnet' }) => {
+  const c = await ag(`Blocked findings are still open after ${CAP} rounds of fixes. You are the builder who has just tried to fix them. For each finding, either dispute it or say what stopped the fix. To dispute, set dispute true and give the severity and likelihood you say it has, with the reason: the concrete case, or the fact the reviewer missed. If it is a real blocked failure you could not fix, set dispute false, leave severity and likelihood empty, and say in the reason what stopped you. Answer once for every finding. ${READ_ONLY}
+
+## The Design
+
+${A.design}
+
+## The Open Findings
+
+${fmt(open)}
+
+## The Fix Reports
+
+${reports.join('\n\n') || '(none)'}`,
+    { label: `${label}-case`, phase, schema: CASE, model, effort: effort(model) })
+  if (!c) return { held: [], failed: `${label} case` }
+  const cases = new Map(c.items.map(i => [i.id, i]))
+  const disputed = open.filter(f => { const i = cases.get(f.id); return i && i.dispute && SEVERITY_VALUES.includes(i.severity) && LIKELIHOOD_VALUES.includes(i.likelihood) })
+  let verdicts = new Map()
+  if (disputed.length) {
+    const a = await ag(`You are an independent arbiter. A reviewer reported each finding below as blocked, and a builder tried to fix it and could not, then disputed it. You wrote neither the finding nor the fix. Decide for each finding whether the builder's case holds: accept it only if the severity and likelihood the builder gives are right on the facts. Check the claim in the code. Answer once for every finding, with your reason in a sentence or two. ${READ_ONLY}
+
+## The Design
+
+${A.design}
+
+## The Findings and the Builder's Case
+
+${disputed.map(f => { const i = cases.get(f.id); return `${fmt([f])}\n  Builder: ${i.severity}, ${i.likelihood}. ${i.reason}` }).join('\n')}
+
+## The Fix Reports
+
+${reports.join('\n\n') || '(none)'}`,
+      { label: `${label}-arbiter`, phase, schema: ARBITER, model: 'opus', effort: 'high' })
+    if (!a) return { held: [], failed: `${label} arbiter` }
+    verdicts = new Map(a.items.map(i => [i.id, i]))
   }
-  return r
+  const held = []
+  for (const f of open) {
+    const i = cases.get(f.id), v = verdicts.get(f.id)
+    const builder = i ? i.reason : '(the builder returned no case)'
+    const arbiter = v ? v.reason : disputed.includes(f) ? '(the arbiter returned no answer)' : '(not asked: the builder did not dispute it)'
+    if (v && v.accept && disputed.includes(f) && route(i.severity, i.likelihood, LEVEL) !== 'blocked') {
+      const disposition = route(i.severity, i.likelihood, LEVEL)
+      const was = f.severity ? `${f.severity}, ${f.likelihood}` : 'blocked'
+      rerouted.push(`${prefix} ${f.id} (${was} → ${disposition}: ${i.severity}, ${i.likelihood}): ${f.text}. Builder: ${i.reason}. Arbiter: ${v.reason}.`)
+      if (disposition === 'backlog') backlog.push(`${prefix} ${f.id}: ${f.text}`)
+      else if (disposition === 'drop') dropped.push(`${prefix} ${f.id}: ${f.text} (${i.severity}, ${i.likelihood} at ${LEVEL})`)
+    } else held.push({ ...f, builder, arbiter })
+  }
+  return { held }
 }
+const arbiterQuestion = held => ({
+  question: `These findings are still blocked after the fix rounds, and an independent check held them:\n${held.map(f => `- ${f.id}: ${f.text}`).join('\n')}`,
+  reason: 'expensive to reverse',
+  why: held.map(f => `${f.id}: the builder argued: ${f.builder} The arbiter answered: ${f.arbiter}`).join('\n'),
+  if_guessed: 'a blocked failure ships, or work stops on a finding that may be wrong',
+  options: ['Fix it: say how, and the run re-plans', "Accept the builder's case: the finding is re-routed with both reasons in the pull request", 'Change the design'],
+  recommendation: 'Fix it, because an independent check agreed it is blocked',
+})
 
 // The run, wrapped so that an agent call that throws (a usage limit, an expired login) still ends with a
 // failed result carrying the state above. The body keeps its indentation to keep the diff readable.
@@ -638,17 +691,11 @@ Return in report, per item: what changed, or why nothing should change, with evi
   setOpen(`round ${R}`, loop.open)
   A.feedback.forEach((f, i) => { const id = f.id || `PR${R}-${i + 1}`; if (!loop.open.find(o => o.id === id)) outcome[id] = 'addressed' })
   if (loop.open.length) {
-    const r = await breaker(`Review round ${R} on the pull request hit its cap of ${CAP} fix rounds.`, loop.open, 'surface', 'round-breaker', 'Review feedback')
-    if (!r) return result('failed', { stage: 'round breaker' })
-    rule(...r.rulings.map(x => `Round ${R}: ${x}`))
-    if (asks(r)) return pause(r.question, `round ${R}`, { round: R, feedback: A.feedback })
+    const r = await arbitrate({ open: loop.open, reports: loop.reports, label: `round-${R}`, phase: 'Review feedback', prefix: `round ${R}` })
+    if (r.failed) return result('failed', { stage: r.failed })
+    if (r.held.length) { setOpen(`round ${R}`, r.held); return pause(arbiterQuestion(r.held), `round ${R}`, { round: R, feedback: A.feedback, held: r.held }) }
     setOpen()
-    for (const d of r.decisions) {
-      const f = loop.open.find(x => x.id === d.id) || { id: d.id, text: '' }
-      outcome[d.id] = `${d.decision}: ${d.ruling}`
-      if (d.decision === 'park') { rule(`Round ${R}: parked: ${f.id} ${f.text}; ruling: ${d.ruling}`); parked.push(`round ${R} ${f.id}: ${f.text}; ruling: ${d.ruling}`) }
-      else { rule(`Round ${R}: ${d.ruling}`); surfaced.push(`${f.id}: ${f.text}; ruling: ${d.ruling}`) }
-    }
+    for (const f of loop.open) outcome[f.id] = 're-routed after the builder\'s case and the arbiter'
   }
   phase('Write-up')
   const w = await ag(`Write the replies to a review of a pull request, for a reader who knows only the pull request. Read what the round changed with \`git log\` and \`git diff\` on this branch as needed; change nothing.
@@ -673,7 +720,7 @@ For each item, write one reply of one or two lines, standing on its own, that st
 No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the round changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
     { label: `round-${R}-write-up`, phase: 'Write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
   if (!w) return result('failed', { stage: 'round write-up' })
-  return result('done', { pr_status: 'pending_review', final_head: loop.head, round: R, outcome, surfaced, replies: w.replies.map(x => ({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R)}` })), pr_body: w.pr_body ? withFooter(w.pr_body) : '' })
+  return result('done', { pr_status: 'pending_review', final_head: loop.head, round: R, outcome, replies: w.replies.map(x => ({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R)}` })), pr_body: w.pr_body ? withFooter(w.pr_body) : '' })
 }
 
 // ---------- Plan ----------
@@ -729,9 +776,6 @@ ${listed(RP.backlog)}
 
 Open when the run ended:
 ${listed(RP.open_findings)}
-
-Parked:
-${listed(RP.parked)}
 `}
 The branch's head: ${RP.head}
 `
@@ -848,7 +892,7 @@ phase('Tasks')
 let lastHead = RP ? RP.head : A.base
 for (const t of plan.tasks) {
   if (skipped(t)) continue
-  const n = t.n, base = lastHead, entry = { task: n, title: t.title, state: 'done', rounds: 0, parked: 0 }
+  const n = t.n, base = lastHead, entry = { task: n, title: t.title, state: 'done', rounds: 0 }
   current = { n, base, review: '', open: [] }
   let model = modelFor(n)
   const revising = disposition(t) === 'revised' || (demoted(t) && partlyBuilt(t)) ? `\n\nThis task was at least partly built in an earlier run and is being revised (${why(t)}): change what is on the branch rather than building it again.` : ''
@@ -931,26 +975,19 @@ ${fmt(items)}${unreviewed(extra) ? `\n\n${unreviewed(extra)}` : ''}`,
   if (rx.head) head = rx.head
   current.open = open; setOpen(`T${n}`, open)
 
-  // The breaker
+  // What the fix rounds left blocked goes to the builder's case and the arbiter.
   if (open.length) {
-    const r = await breaker(`Task ${n}'s fix loop hit its cap of ${CAP} rounds (commits ${base}..${head}).`, open, 'carry', `breaker-${n}`, 'Tasks')
-    if (!r) return result('failed', { stage: `breaker ${n}` })
-    rule(...r.rulings.map(x => `Task ${n}: ${x}`))
-    if (asks(r)) return pause(r.question, `task ${n}`)
+    const r = await arbitrate({ open, reports: loop.reports, label: `task-${n}`, phase: 'Tasks', prefix: `T${n}`, model })
+    if (r.failed) return result('failed', { stage: r.failed })
+    if (r.held.length) { setOpen(`T${n}`, r.held); return pause(arbiterQuestion(r.held), `task ${n}`, { held: r.held }) }
     setOpen()
-    for (const d of r.decisions) {
-      const f = open.find(x => x.id === d.id) || { id: d.id, text: '' }
-      if (d.decision === 'park') { rule(`Task ${n}: parked: ${f.id} ${f.text}; ruling: ${d.ruling}`); parked.push(`T${n} ${f.id}: ${f.text}; ruling: ${d.ruling}`) }
-      else { rule(`Task ${n}: ${d.ruling}`); carry.push(`Task ${n}: ${d.ruling}`) }
-    }
-    entry.parked = open.length
   }
   entry.commits = same(head, base) ? 'none, evidence reviewed' : `${base.slice(0, 7)}..${head.slice(0, 7)}`
   entry.tests = impl.summary
   lastHead = head
   entries.push(entry)
   current = null; setOpen()
-  log(`Task ${n}: ${entry.rounds} fix round(s), ${entry.parked} parked`)
+  log(`Task ${n}: ${entry.rounds} fix round(s)`)
 }
 
 // ---------- Final review ----------
@@ -1001,16 +1038,9 @@ Return in report, per finding, what changed or why you declined it, the covering
     if (rx.report) finalFix = `${finalFix}\n\nAfter the re-review:\n${rx.report}`
     setOpen('final', finalOpen)
     if (finalOpen.length) {
-      const r = await breaker(`The final whole-branch review's single fix wave left these findings open. There is no second wave.`, finalOpen, 'surface', 'final-breaker', 'Final review')
-      if (!r) return result('failed', { stage: 'final breaker' })
-      rule(...r.rulings.map(x => `Final: ${x}`))
-      if (asks(r)) return pause(r.question, 'final')
-      setOpen()
-      for (const d of r.decisions) {
-        const f = finalOpen.find(x => x.id === d.id) || { id: d.id, text: '' }
-        if (d.decision === 'park') { rule(`Final: parked: ${f.id} ${f.text}; ruling: ${d.ruling}`); parked.push(`final ${f.id}: ${f.text}; ruling: ${d.ruling}`) }
-        else { rule(`Final: ${d.ruling}`); surfaced.push(`${f.id}: ${f.text}; ruling: ${d.ruling}`) }
-      }
+      const r = await arbitrate({ open: finalOpen, reports: [finalFix], label: 'final', phase: 'Final review', prefix: 'final' })
+      if (r.failed) return result('failed', { stage: r.failed })
+      if (r.held.length) { setOpen('final', r.held); return pause(arbiterQuestion(r.held), 'final', { held: r.held }) }
     }
   }
 }
@@ -1043,22 +1073,16 @@ ${RP && RP.decision ? `\nRe-planned after: ${RP.decision}\n` : ''}
 Tasks:
 ${outcomes().map(e => e.state === 'kept' ? `- Task ${e.task}: ${e.title}. Kept from the earlier run: ${e.reason}`
     : e.state === 'dropped' ? `- Task ${e.task}: ${e.title}. Dropped: ${e.reason}`
-      : `- Task ${e.task}: ${e.title}. Commits ${e.commits}; review ${e.review}; ${e.rounds} fix round(s); ${e.parked} parked. Tests: ${e.tests}`).join('\n')}
+      : `- Task ${e.task}: ${e.title}. Commits ${e.commits}; review ${e.review}; ${e.rounds} fix round(s). Tests: ${e.tests}`).join('\n')}
 
 Rulings:
 ${rulings.join('\n') || '(none)'}
-
-Parked findings:
-${parked.join('\n') || '(none)'}
 
 Re-routed findings, with both reasons:
 ${rerouted.join('\n') || '(none)'}
 
 Final review: ${final.summary}
 ${finalFix ? `\nFinal fix:\n${finalFix}\n` : ''}
-Surfaced for a human:
-${surfaced.join('\n') || '(none)'}
-
 Notes on the PR text (where the reviewers found the description or title stale):
 ${pr_notes.join('\n') || '(none)'}
 
@@ -1073,6 +1097,6 @@ Don't add a footer or a note about how this was made; one is added for you. Retu
   { label: 'write-up', phase: 'Write-up', model: 'sonnet', effort: 'medium', schema: obj({ title: str, body: str }) })
 if (!w) return result('failed', { stage: 'write-up' })
 
-return result('done', { final_head: lastHead, scan: pre.scan, assumptions: plan.assumptions, follow_ups: plan.follow_ups, final_review: final.summary, surfaced, pr_title: w.title, pr_body: withFooter(w.body) })
+return result('done', { final_head: lastHead, scan: pre.scan, assumptions: plan.assumptions, follow_ups: plan.follow_ups, final_review: final.summary, pr_title: w.title, pr_body: withFooter(w.body) })
 }
 try { return await main() } catch (e) { return result('failed', { stage: lastLabel, error: String((e && e.message) || e) }) }
