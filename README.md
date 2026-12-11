@@ -46,6 +46,7 @@ sequenceDiagram
     end
     W->>W: Review the whole branch
     W->>W: Route each finding by the robustness level
+    W->>W: Arbiter rules on the findings that were not fixed
     alt A blocked finding that needs a design change
         W-->>O: ⏸ Pause with a question
         O->>T: Log the pause
@@ -96,7 +97,7 @@ A finding states a failure: what goes wrong, and for whom. It has a kind (`defec
 - **blocked**: the author has to deal with it before the PR is ready. It counts towards the verdict.
 - **raised**: shown to the author as a question or a risk to weigh. It never blocks.
 - **polish**: a small improvement offered as a GitHub suggestion. It is never counted and never blocks. If it is declined, it is settled.
-- **backlog**: not posted on the PR. It goes on the develop log's Not fixed list, and from there you can keep it as a todo.
+- **backlog**: kept for later and never blocking. A review lists it in the review summary under a collapsed `For later (n)` part. A build counts it on the report's `For later` line and records it on the develop log's Not fixed list, and from there you can keep it as a todo.
 - **drop**: discarded.
 
 The disposition is set once, when the finding is first posted (or first reported in a build), and is stored and shown from then on. It changes only when a later reply changes the severity or likelihood on new facts.
@@ -129,7 +130,7 @@ The verdict is decided in code from the dispositions of open threads: `needs_wor
 
 ### Rounds
 
-A full pass runs several reviewers and a consolidator, and Codex when it is installed and signed in. Later rounds are lighter: a verifier checks the author's fixes and replies in each thread, and a tracer (on Opus) follows how the changed code is used and reports what this round's changes break. The tracer can ask for a full pass when the change has grown beyond what the first review saw. There are at most two full passes per PR, the first round included. A comment made during a round is picked up by a late-comment check, so the next round reads it. Backlog findings are not posted; they are kept for the develop log's list of what was not fixed.
+A full pass runs several reviewers and a consolidator, and Codex when it is installed and signed in. Later rounds are lighter: a verifier checks the author's fixes and replies in each thread, and a tracer (on Opus) follows how the changed code is used and reports what this round's changes break. The tracer can ask for a full pass when the change has grown beyond what the first review saw. There are at most two full passes per PR, the first round included. A comment made during a round is picked up by a late-comment check, so the next round reads it. Backlog findings get no comment of their own; each round's summary lists them under `For later`, and develop carries them to the log's Not fixed list.
 
 Each round is posted as one review: findings inline, a short summary with a recap of the round, the verdict and a footer line. The summary's marker records the round, whether it was a full pass, the verdict and `auto_rounds_left` (no status). Three automatic rounds are allowed since the latest full pass, and at 0 the summary says later rounds wait for you. That is a flag for a later automatic loop, not a verdict, and the reviewer keeps reviewing when it is run again. On your own PRs the review is submitted as a `COMMENT`, never an approval or a request for changes, and threads whose fixes hold are resolved. On anyone else's PR the review is saved as a pending draft for you to read and submit, settled threads get a reply starting `✅ Settled`, and none is resolved. Polish items are posted as multi-line GitHub suggestions. Your GitHub logins are read from `dev-work/review-logins` in the Claude Code configuration directory (`~/.claude` unless `$CLAUDE_CONFIG_DIR` is set), one per line, with blank lines and lines starting with `#` ignored. When the file is missing, the active `gh` account is used, and the command stops if that account is a bot.
 
