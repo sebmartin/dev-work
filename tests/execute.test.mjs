@@ -13,17 +13,19 @@ const BASE = sha('e')
 
 // What each agent returns, by label, unless a test overrides it. Every re-review closes what it was given,
 // with evidence; every review is clean except where a test says otherwise.
+const defaultsReview = () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [], polish: [], pr_notes: [] })
+// A finding as a reviewer reports it: a failure with kind, severity, likelihood and a case, never a fix.
+const F = over => ({ id: 'T1-1', kind: 'defect', severity: 'high', likelihood: 'likely', text: 'x.js:1 breaks', case: 'empty input', ...over })
 const defaults = {
   plan: () => ({ overview: 'OVERVIEW', global_constraints: 'GC', review_focus: 'RF', assumptions: ['an assumption'], follow_ups: ['a follow-up'],
     tasks: [{ n: 1, title: 'one', text: 'TASK ONE' }, { n: 2, title: 'two', text: 'TASK TWO' }] }),
   'pre-flight': () => ({ scan: ['row'], task_models: [{ task: 1, model: 'sonnet' }, { task: 2, model: 'haiku' }], rulings: ['Ruling: PREFLIGHT-RULING; why: w; cost if wrong: c'] }),
   implement: (p, label) => ({ status: 'DONE', head_sha: label === 'implement-1' ? sha('a') : sha('b'), summary: 'ok', report: `REPORT-OF-${label}`, red: `RED-OF-${label}` }),
-  review: () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [] }),
+  review: () => defaultsReview(),
   verify: () => ({ gaps: [] }),
   fix: () => ({ status: 'DONE', head_sha: sha('c'), summary: 'fixed', report: 'FIX-REPORT', red: 'not applicable: fix' }),
   're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9][\w-]*) \(/gm)].map(m => ({ id: m[1], addressed: true, evidence: 'x.js:1' })), new_findings: [], out_of_scope: [] }),
-  'final-review': () => ({ summary: 'FINAL-SUMMARY', declined: [], ready: 'Yes', findings: [] }),
-  'deferral-check': p => ({ items: [...p.matchAll(/^- (D-\d+) \(/gm)].map(m => ({ id: m[1], consequence: 'nothing goes wrong', verdict: 'defer', needs_user: false, reason: 'harmless' })) }),
+  'final-review': () => ({ summary: 'FINAL-SUMMARY', ready: 'Yes', findings: [], polish: [], pr_notes: [] }),
   'write-up': () => ({ title: 'PR-TITLE', body: 'PR-BODY' }),
   'round-1-write-up': p => ({ replies: [...p.matchAll(/^- (PR[\w-]+): /gm)].map(m => ({ id: m[1], reply: 'done' })), pr_body: '' }),
 }
@@ -32,7 +34,7 @@ const kind = label =>
     : /^review-\d/.test(label) ? 'review'
       : label.startsWith('verify-') ? 'verify'
         : /-re-review(-|$)/.test(label) ? 're-review'
-          : /-fix(-|$)/.test(label) ? 'fix'
+          : /-fix(-|$)/.test(label) || /-raised$/.test(label) ? 'fix'
             : label
 
 async function run(args, overrides = {}) {
@@ -54,7 +56,7 @@ const start = { design: 'THE-DESIGN', inputs: [{ name: 'cases.json', description
 test('a start runs every stage to done and returns what develop reads', async () => {
   const { result, calls } = await run(start)
   assert.equal(result.status, 'done')
-  for (const key of ['final_head', 'plan', 'pr_title', 'pr_body', 'follow_ups', 'rulings', 'parked', 'deferred', 'surfaced', 'tasks', 'report']) assert.ok(key in result, `result has ${key}`)
+  for (const key of ['final_head', 'plan', 'pr_title', 'pr_body', 'follow_ups', 'rulings', 'parked', 'backlog', 'dropped', 'rerouted', 'pr_notes', 'open_findings', 'surfaced', 'tasks', 'report']) assert.ok(key in result, `result has ${key}`)
   assert.equal(result.pr_title, 'PR-TITLE')
   assert.deepEqual(calls.map(c => c.label), ['plan', 'pre-flight', 'implement-1', 'review-1', 'implement-2', 'review-2', 'final-review', 'write-up'])
 })
@@ -87,7 +89,8 @@ test('a failed run returns the plan, each task\'s outcome, the rulings and the f
   assert.deepEqual(result.tasks.map(t => [t.task, t.state]), [[1, 'done'], [2, 'in progress']])
   assert.equal(result.tasks[1].commits, `${sha('a').slice(0, 7)}..${sha('b').slice(0, 7)}`)
   assert.match(result.rulings.join('\n'), /PREFLIGHT-RULING/)
-  for (const key of ['deferred', 'parked', 'verdicts']) assert.ok(Array.isArray(result[key]), key)
+  for (const key of ['backlog', 'dropped', 'rerouted', 'pr_notes', 'open_findings', 'parked']) assert.ok(Array.isArray(result[key]), key)
+  for (const key of ['deferred', 'declined', 'verdicts']) assert.ok(!(key in result), key)
 })
 
 test('an agent that throws ends the run with a failed result that keeps its state', async () => {
@@ -98,19 +101,11 @@ test('an agent that throws ends the run with a failed result that keeps its stat
   assert.deepEqual(result.tasks.map(t => t.state), ['done', 'in progress'])
 })
 
-const oneFinding = { 'review-1': () => ({ spec_verdict: 'fail', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [{ id: 'T1-1', severity: 'Important', text: 'broken', consequence: 'users lose drafts' }] }) }
+const oneFinding = { 'review-1': () => ({ spec_verdict: 'fail', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F({ text: 'broken', case: 'users lose drafts' })], polish: [], pr_notes: [] }) }
 
-test('task review findings must carry a consequence', async () => {
-  const { calls, prompt } = await run(start)
-  const review = calls.find(c => c.label === 'review-1')
-  assert.ok(review.opts.schema.properties.findings.items.required.includes('consequence'))
-  assert.match(prompt('review-1'), /what actually goes wrong, and for whom/)
-  assert.match(prompt('review-1'), /never Minor/)
-})
-
-test('a fix round sees what goes wrong for each finding', async () => {
+test('a fix round sees each finding with its disposition and case', async () => {
   const { prompt } = await run(start, oneFinding)
-  assert.match(prompt('task-1-fix-r1'), /What goes wrong: users lose drafts/)
+  assert.match(prompt('task-1-fix-r1'), /- T1-1 \(blocked · defect · high, likely\): broken Case: users lose drafts/)
   assert.match(prompt('task-1-fix-r1'), /can't be fixed without changing the design/)
 })
 
@@ -128,40 +123,6 @@ test('a finding marked addressed without evidence stays open', async () => {
   const labels = calls.map(c => c.label)
   assert.ok(labels.includes('task-1-fix-r2'), 'a second fix round runs')
   assert.ok(labels.includes('breaker-1'), 'the breaker rules on it after the cap')
-})
-
-test('the deferral check fixes real harm before the write-up', async () => {
-  const minor = { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [{ id: 'T1-1', severity: 'Minor', text: 'loses data' }] }),
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'content is lost', verdict: 'resolve', needs_user: false, reason: '' }] }) }
-  const { calls, result } = await run(start, minor)
-  const labels = calls.map(c => c.label)
-  assert.ok(labels.indexOf('deferral-fix') > labels.indexOf('deferral-check'))
-  assert.ok(labels.indexOf('write-up') > labels.indexOf('deferral-re-review'))
-  assert.equal(result.status, 'done')
-  assert.deepEqual(result.deferred, [])
-})
-
-test('a finding the deferral check skips is treated as needing a fix', async () => {
-  const minor = { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [{ id: 'T1-1', severity: 'Minor', text: 'x' }] }),
-    'deferral-check': () => ({ items: [] }) }
-  const { calls } = await run(start, minor)
-  assert.ok(calls.some(c => c.label === 'deferral-fix'))
-})
-
-test('a deferred finding keeps the reason it was left out', async () => {
-  const minor = { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [{ id: 'T1-1', severity: 'Minor', text: 'a nit' }] }) }
-  const { result } = await run(start, minor)
-  assert.equal(result.deferred.length, 1)
-  assert.match(result.deferred[0], /a nit.*left out because: harmless/)
-})
-
-test('a design question at the deferral check pauses', async () => {
-  const minor = { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [{ id: 'T1-1', severity: 'Minor', text: 'x' }] }),
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'wrong behaviour', verdict: 'resolve', needs_user: true, reason: '' }] }) }
-  const { result, calls } = await run(start, minor)
-  assert.equal(result.status, 'paused')
-  assert.equal(result.at, 'deferral check')
-  assert.ok(!calls.some(c => c.label === 'write-up'))
 })
 
 const asking = { question: 'Keep the old flag?', reason: 'expensive to reverse', why: 'w', if_guessed: 'users lose settings', options: ['keep', 'drop'], recommendation: 'keep' }
@@ -228,10 +189,10 @@ test('review-round replies end with the develop marker for their round', async (
   for (const r of result.replies) assert.match(r.reply, /^Fixed in abc\.\n\n<!-- dev-work:develop round=3 status=pending_review -->$/)
 })
 
-test('the re-review asks for a consequence on new findings', async () => {
+test('the re-review asks for new findings as failures with kind, severity, likelihood and a case', async () => {
   const { prompt } = await run(start, oneFinding)
-  assert.match(prompt('task-1-re-review-r1'), /write the answer in consequence/)
-  assert.match(prompt('task-1-re-review-r1'), /never Minor/)
+  assert.match(prompt('task-1-re-review-r1'), /It carries no fix, at any severity/)
+  assert.doesNotMatch(prompt('task-1-re-review-r1'), /never Minor/)
 })
 
 test('a failed review round returns well-formed state', async () => {
@@ -250,60 +211,8 @@ test('a question in a review round pauses it with the round and its feedback', a
   assert.ok(!calls.some(c => c.label === 'round-1-write-up'))
 })
 
-const twoMinor = { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved',
-  findings: [{ id: 'T1-1', severity: 'Minor', text: 'typo in log', consequence: 'c' }, { id: 'T1-2', severity: 'Minor', text: 'flag missing', consequence: 'c' }] }) }
-
-test('the deferral check fixes the other harmful findings, then pauses on the one that needs the user', async () => {
-  const { result, calls, prompt } = await run(start, { ...twoMinor, 'deferral-check': () => ({ items: [
-    { id: 'D-1', consequence: 'logs mislead', verdict: 'resolve', needs_user: false, reason: 'cheap' },
-    { id: 'D-2', consequence: 'items stuck', verdict: 'resolve', needs_user: true, reason: 'grows scope' }], question: asking }) })
-  const labels = calls.map(c => c.label)
-  assert.ok(labels.indexOf('deferral-check') < labels.indexOf('deferral-fix') && labels.indexOf('deferral-fix') < labels.indexOf('deferral-re-review'))
-  assert.match(prompt('deferral-fix'), /typo in log/)
-  assert.doesNotMatch(prompt('deferral-fix'), /flag missing/)
-  assert.ok(!labels.includes('write-up'))
-  assert.equal(result.status, 'paused')
-  assert.equal(result.at, 'deferral check')
-  assert.deepEqual(result.question, asking)
-  assert.equal(result.head, sha('c'))
-  assert.deepEqual(result.verdicts.map(v => [v.id, v.verdict, v.needs_user, v.reason]), [['D-1', 'resolve', false, 'cheap'], ['D-2', 'resolve', true, 'grows scope']])
-  assert.match(result.deferred.join('\n'), /flag missing.*needs the user's decision: items stuck/)
-})
-
-test('a failure in the deferral fix or re-review keeps the finding to be fixed in the result', async () => {
-  const check = () => ({ items: [{ id: 'D-1', consequence: 'logs mislead', verdict: 'resolve', needs_user: false, reason: '' }, { id: 'D-2', consequence: 'none', verdict: 'defer', needs_user: false, reason: 'harmless' }] })
-  for (const fail of [{ 'deferral-fix': () => { throw new Error('usage limit reached') } }, { 'deferral-fix': () => null }, { 'deferral-re-review': () => null }]) {
-    const { result } = await run(start, { ...twoMinor, 'deferral-check': check, ...fail })
-    assert.equal(result.status, 'failed')
-    assert.match(result.deferred.join('\n'), /typo in log.*fix pending/)
-    assert.match(result.deferred.join('\n'), /flag missing.*left out because/)
-  }
-})
-
-test('a finding that needs the user with no question from the check still pauses', async () => {
-  const { result } = await run(start, { ...twoMinor, 'deferral-check': () => ({ items: [
-    { id: 'D-1', consequence: 'none', verdict: 'defer', needs_user: false, reason: 'harmless' },
-    { id: 'D-2', consequence: 'items stuck', verdict: 'resolve', needs_user: true, reason: '' }] }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.question.question, /flag missing/)
-})
-
-test('a finding still open after the deferral fix pauses the run', async () => {
-  const { result, calls } = await run(start, { ...twoMinor,
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'logs mislead', verdict: 'resolve', needs_user: false, reason: '' }, { id: 'D-2', consequence: 'none', verdict: 'defer', needs_user: false, reason: 'harmless' }] }),
-    'deferral-re-review': () => ({ results: [{ id: 'D-1', addressed: false, evidence: '' }], new_findings: [], out_of_scope: [] }) })
-  assert.equal(result.status, 'paused')
-  assert.ok(!calls.some(c => c.label === 'write-up'))
-})
-
-test('the deferral check prompt asks when the user must decide', async () => {
-  const { prompt } = await run(start, twoMinor)
-  assert.match(prompt('deferral-check'), /needs_user/)
-  assert.match(prompt('deferral-check'), /scope creep/)
-})
-
 const replanArgs = { ...start, replan: { source: 'paused', plan: 'OLD-PLAN', tasks: [{ task: 1, title: 'one', state: 'done', commits: 'aaaaaaa..bbbbbbb' }],
-  rulings: ['Ruling: OLD; why: w; cost if wrong: c'], deferred: ['OLD-DEFERRED'], parked: [], decision: 'THE-DECISION', head: sha('d') } }
+  rulings: ['Ruling: OLD; why: w; cost if wrong: c'], backlog: ['OLD-BACKLOG'], open_findings: ['OLD-OPEN'], parked: [], decision: 'THE-DECISION', head: sha('d') } }
 const replanned = () => ({ overview: 'OVERVIEW', global_constraints: 'GC', review_focus: 'RF', assumptions: [], follow_ups: [], tasks: [
   { n: 1, title: 'one', text: 'TASK ONE', disposition: 'kept', reason: 'still right', from: 1 },
   { n: 2, title: 'two', text: 'TASK TWO', disposition: 'revised', reason: 'flag changes' },
@@ -317,7 +226,6 @@ test('re-plan mode skips kept tasks and builds revised and new ones', async () =
   assert.ok(!labels.includes('implement-1') && !labels.includes('implement-4'))
   assert.match(prompt('review-2'), new RegExp(`Base: ${sha('d')}`))
   assert.match(prompt('final-review'), new RegExp(`Base: ${BASE}`))
-  assert.match(prompt('final-review'), /OLD-DEFERRED/)
   assert.match(prompt('implement-2'), /being revised/)
   assert.deepEqual(result.replan_counts, { kept: 1, revised: 1, new: 1, dropped: 1 })
   assert.deepEqual(result.tasks.map(t => t.state), ['kept', 'done', 'done', 'dropped'])
@@ -326,7 +234,8 @@ test('re-plan mode skips kept tasks and builds revised and new ones', async () =
 
 test('the re-planner gets the old plan, the outcomes, the rulings, the decision and the findings', async () => {
   const { prompt, calls } = await run(replanArgs, { plan: replanned })
-  for (const x of ['OLD-PLAN', 'aaaaaaa..bbbbbbb', 'Ruling: OLD', 'THE-DECISION', 'OLD-DEFERRED', 'turned out to be missing something', 'reused by default']) assert.ok(prompt('plan').includes(x), x)
+  for (const x of ['OLD-PLAN', 'aaaaaaa..bbbbbbb', 'Ruling: OLD', 'THE-DECISION', 'Backlog:\n- OLD-BACKLOG', 'Open when the run ended:\n- OLD-OPEN', 'turned out to be missing something', 'reused by default']) assert.ok(prompt('plan').includes(x), x)
+  assert.doesNotMatch(prompt('plan'), /Deferred:|declined/)
   assert.ok(calls.find(c => c.label === 'plan').opts.schema.properties.tasks.items.required.includes('disposition'))
   assert.match(prompt('implement-2'), /Ruling: OLD/)
 })
@@ -352,7 +261,7 @@ test('a re-plan after a failed re-plan still shows the planner the decision that
 })
 
 test('a re-plan from the saved plan alone treats every task as unverified', async () => {
-  const { prompt } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], deferred: [], parked: [], decision: '', head: sha('d') } }, { plan: replanned })
+  const { prompt } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], parked: [], decision: '', head: sha('d') } }, { plan: replanned })
   assert.match(prompt('plan'), /unverified/)
 })
 
@@ -387,23 +296,15 @@ const noEvidenceRe = { 're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9
 test('a question from the task breaker parks the findings still open', async () => {
   const { result } = await run(start, { ...oneFinding, ...noEvidenceRe, 'breaker-1': () => ({ decisions: [], rulings: [], question: asking }) })
   assert.equal(result.status, 'paused')
-  assert.match(result.parked.join('\n'), /T1 T1-1: .*open when the run paused/)
+  assert.match(result.open_findings.join('\n'), /T1 T1-1: .*open when the run paused/)
 })
 
 test('a question from the final breaker parks the findings still open', async () => {
   const { result } = await run(start, { ...noEvidenceRe,
-    'final-review': () => ({ summary: 's', declined: [], ready: 'No', findings: [{ id: 'F-1', severity: 'Important', text: 'broken thing' }] }),
+    'final-review': () => ({ summary: 's', ready: 'No', findings: [F({ id: 'F-1', text: 'broken thing' })], polish: [], pr_notes: [] }),
     'final-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
   assert.equal(result.status, 'paused')
-  assert.match(result.parked.join('\n'), /final F-1: broken thing.*open when the run paused/)
-})
-
-test('a question from the plan-mandated ruling parks the findings open at that task', async () => {
-  const { result } = await run(start, {
-    'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [{ id: 'T1-1', severity: 'Important', text: 'mandated gap', plan_mandated: true, consequence: 'c' }] }),
-    'resolve-1': () => ({ keep: [], rulings: [], question: asking }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.parked.join('\n'), /T1 T1-1: mandated gap.*open when the run paused/)
+  assert.match(result.open_findings.join('\n'), /final F-1: broken thing.*open when the run paused/)
 })
 
 test('a question from the round breaker parks the findings still open', async () => {
@@ -411,28 +312,10 @@ test('a question from the round breaker parks the findings still open', async ()
     're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }),
     'round-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
   assert.equal(result.status, 'paused')
-  assert.match(result.parked.join('\n'), /round 1 PR1-1: rename x.*open when the run paused/)
+  assert.match(result.open_findings.join('\n'), /round 1 PR1-1: rename x.*open when the run paused/)
 })
 
-test('findings the final breaker surfaced are parked when the deferral check then pauses', async () => {
-  const { result } = await run(start, { ...noEvidenceRe,
-    'final-review': () => ({ summary: 's', declined: ['set aside'], ready: 'No', findings: [{ id: 'F-1', severity: 'Important', text: 'load-bearing thing' }] }),
-    'final-breaker': () => ({ decisions: [{ id: 'F-1', decision: 'surface', ruling: 'a human must look' }], rulings: [] }),
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'harm', verdict: 'resolve', needs_user: true, reason: '' }], question: asking }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.parked.join('\n'), /F-1: load-bearing thing.*surfaced for a human; open when the run paused/)
-})
-
-test('findings the round breaker surfaced are parked when the round deferral check then pauses', async () => {
-  const { result } = await run(round, {
-    're-review': () => ({ results: [], new_findings: [], out_of_scope: ['an aside'] }),
-    'round-breaker': () => ({ decisions: [{ id: 'PR1-1', decision: 'surface', ruling: 'a human must look' }], rulings: [] }),
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'harm', verdict: 'resolve', needs_user: true, reason: '' }], question: asking }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.parked.join('\n'), /PR1-1: rename x.*surfaced for a human; open when the run paused/)
-})
-
-const importantInTwo = { 'review-2': () => ({ spec_verdict: 'fail', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [{ id: 'T2-1', severity: 'Important', text: 'rejected code', consequence: 'users lose drafts' }] }) }
+const importantInTwo = { 'review-2': () => ({ spec_verdict: 'fail', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F({ id: 'T2-1', text: 'rejected code', case: 'users lose drafts' })], polish: [], pr_notes: [] }) }
 
 test('a failed result shows the task in hand with its review and keeps its open findings', async () => {
   for (const fail of [{ 'task-2-fix-r1': () => { throw new Error('usage limit reached') } }, { 'task-2-fix-r1': () => null }, { 'task-2-re-review-r1': () => null }]) {
@@ -440,7 +323,7 @@ test('a failed result shows the task in hand with its review and keeps its open 
     assert.equal(result.status, 'failed')
     assert.equal(result.tasks[1].state, 'in progress')
     assert.match(result.tasks[1].review, /fail, Needs fixes; 1 finding\(s\) open/)
-    assert.match(result.parked.join('\n'), /T2 T2-1: rejected code.*users lose drafts.*open when the run failed/)
+    assert.match(result.open_findings.join('\n'), /T2 T2-1: rejected code.*users lose drafts.*open when the run failed/)
   }
 })
 
@@ -461,39 +344,13 @@ test('the reviewer of a revised task is told it is a revision and to use cannot_
   assert.doesNotMatch(prompt('review-3'), /being revised/)
 })
 
-test('a line the final review set aside reaches the deferral check and a resolve verdict on it is fixed', async () => {
-  const { result, calls, prompt } = await run(start, {
-    'final-review': () => ({ summary: 's', declined: ['out-of-scope defect'], ready: 'Yes', findings: [] }),
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'content is lost', verdict: 'resolve', needs_user: false, reason: '' }] }) })
-  const labels = calls.map(c => c.label)
-  assert.match(prompt('deferral-check'), /D-1 \(declined\): out-of-scope defect/)
-  assert.match(prompt('deferral-fix'), /out-of-scope defect/)
-  assert.ok(labels.indexOf('write-up') > labels.indexOf('deferral-re-review'))
-  assert.equal(result.status, 'done')
-  assert.deepEqual(result.declined, [])
-})
-
-test('a set-aside line the deferral check defers keeps its reason in the write-up', async () => {
-  const { prompt } = await run(start, { 'final-review': () => ({ summary: 's', declined: ['a design choice'], ready: 'Yes', findings: [] }) })
-  assert.match(prompt('write-up'), /a design choice \(left out because: harmless\)/)
-})
-
-test('a set-aside line that needs the user is kept in the paused result', async () => {
-  const { result } = await run(start, {
-    'final-review': () => ({ summary: 's', declined: ['out-of-scope defect'], ready: 'Yes', findings: [] }),
-    'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'harm', verdict: 'resolve', needs_user: true, reason: '' }], question: asking }) })
-  assert.equal(result.status, 'paused')
-  assert.match(result.declined.join('\n'), /out-of-scope defect.*needs the user's decision/)
-})
-
-test('the final review runs on Opus at xhigh and both it and the deferral check must trace what a change removes', async () => {
-  const { calls, prompt } = await run(start, { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Approved', findings: [{ id: 'T1-1', severity: 'Minor', text: 'x', consequence: 'c' }] }) })
+test('the final review runs on Opus at xhigh and must trace what a change removes', async () => {
+  const { calls, prompt } = await run(start)
   const fr = calls.find(c => c.label === 'final-review')
   assert.equal(fr.opts.model, 'opus')
   assert.equal(fr.opts.effort, 'xhigh')
-  const trace = /Before you rate a finding Minor or call it harmless, and for anything the change removes, moves or recreates \(a file, a directory, a worktree, saved state\), trace what later reads or relies on it, in this change and in the code around it\. Ask what breaks because it is gone, not only whether anything is lost\./
+  const trace = /Before you judge a finding low or remote, or call it harmless, and for anything the change removes, moves or recreates \(a file, a directory, a worktree, saved state\), trace what later reads or relies on it, in this change and in the code around it\. Ask what breaks because it is gone, not only whether anything is lost\./
   assert.match(prompt('final-review'), trace)
-  assert.match(prompt('deferral-check'), trace)
   for (const l of ['review-1', 'implement-1']) assert.doesNotMatch(prompt(l), trace)
   assert.notEqual(calls.find(c => c.label === 'review-1').opts.effort, 'xhigh')
 })
@@ -607,7 +464,7 @@ test('the re-plan schema requires from on no task', async () => {
 })
 
 test('a re-plan from the saved plan alone still accepts kept from the planner', async () => {
-  const { calls } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], deferred: [], parked: [], decision: '', head: sha('d') } }, { plan: replanned })
+  const { calls } = await run({ ...start, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], parked: [], decision: '', head: sha('d') } }, { plan: replanned })
   assert.ok(!calls.some(c => c.label === 'implement-1'))
 })
 
@@ -617,11 +474,11 @@ test('findings the earlier run surfaced for a human carry into the re-plan', asy
 })
 
 test('a failure during the final fix keeps the findings it was fixing', async () => {
-  const finalFindings = { 'final-review': () => ({ summary: 's', declined: [], ready: 'No', findings: [{ id: 'F-1', severity: 'Important', text: 'broken thing' }] }) }
+  const finalFindings = { 'final-review': () => ({ summary: 's', ready: 'No', findings: [F({ id: 'F-1', text: 'broken thing' })], polish: [], pr_notes: [] }) }
   for (const fail of [{ 'final-fix': () => { throw new Error('usage limit reached') } }, { 'final-fix': () => null }, { 'final-re-review': () => null }]) {
     const { result } = await run(start, { ...finalFindings, ...fail })
     assert.equal(result.status, 'failed')
-    assert.match(result.parked.join('\n'), /final F-1: broken thing.*open when the run failed/)
+    assert.match(result.open_findings.join('\n'), /final F-1: broken thing.*open when the run failed/)
   }
 })
 
@@ -629,7 +486,7 @@ test("a failure during a review round's fix loop keeps the feedback it was fixin
   for (const fail of [{ 'round-1-fix-r1': () => { throw new Error('usage limit reached') } }, { 'round-1-fix-r1': () => null }, { 'round-1-re-review-r1': () => null }]) {
     const { result } = await run(round, fail)
     assert.equal(result.status, 'failed')
-    assert.match(result.parked.join('\n'), /round 1 PR1-1: rename x.*open when the run failed/)
+    assert.match(result.open_findings.join('\n'), /round 1 PR1-1: rename x.*open when the run failed/)
   }
 })
 
@@ -638,13 +495,13 @@ test('a finished build reports in fixed lines with its commit range', async () =
   assert.equal(result.report, '- Build: done, eeeeeee..bbbbbbb. Tasks: 2 of 2')
 })
 test('a build report lists what was left out', async () => {
-  const { result } = await run(start, { 'final-review': () => ({ summary: 'S', declined: ['OUT'], ready: 'Yes',
-    findings: [{ id: 'F-1', severity: 'Minor', must_fix: false, text: 'nit', consequence: 'c' }] }) })
-  assert.match(result.report, /^- Left out: 1 deferred, 1 declined$/m); assert.doesNotMatch(result.report, /Needs you/)
+  const { result } = await run(start, { 'final-review': () => ({ summary: 'S', ready: 'Yes',
+    findings: [F({ id: 'F-1', severity: 'low', likelihood: 'plausible', text: 'nit' })], polish: [], pr_notes: [] }) })
+  assert.match(result.report, /^- For later: 1$/m); assert.doesNotMatch(result.report, /Needs you|Left out/)
 })
 test('a build report says how many decisions were surfaced', async () => {
   const { result } = await run(start, {
-    'final-review': () => ({ summary: 'S', declined: [], ready: 'With fixes', findings: [{ id: 'F-1', severity: 'Important', must_fix: true, text: 'x', consequence: 'c' }] }),
+    'final-review': () => ({ summary: 'S', ready: 'With fixes', findings: [F({ id: 'F-1' })], polish: [], pr_notes: [] }),
     'final-re-review': () => ({ results: [{ id: 'F-1', addressed: false, evidence: '' }], new_findings: [], out_of_scope: [] }),
     'final-breaker': () => ({ decisions: [{ id: 'F-1', decision: 'surface', ruling: 'r' }], rulings: [] }) })
   assert.match(result.report, /^- Needs you: 1 surfaced decision$/m)
@@ -663,8 +520,6 @@ test('a paused review round does not repeat its round in the report', async () =
   const rd = { ...round, feedback: [{ id: 'PR2-1', text: 'rename x' }], round: 2 }
   const a = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), 'round-breaker': () => ({ decisions: [], rulings: [], question: asking }) })
   assert.equal(a.result.status, 'paused'); assert.match(a.result.report, /^- Review round 2 paused, fffffff\.\.[0-9a-f]{7}/)
-  const b = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: ['an aside'] }), 'round-breaker': () => ({ decisions: [{ id: 'PR2-1', decision: 'surface', ruling: 'x' }], rulings: [] }), 'deferral-check': () => ({ items: [{ id: 'D-1', consequence: 'harm', verdict: 'resolve', needs_user: true, reason: '' }], question: asking }) })
-  assert.equal(b.result.status, 'paused'); assert.match(b.result.report, /^- Review round 2 paused at the deferral check, /)
 })
 test('a failed build reports its stage, range and error', async () => {
   const { result } = await run(start, { 'review-1': () => { throw new Error('usage limit reached') } })
@@ -673,4 +528,64 @@ test('a failed build reports its stage, range and error', async () => {
 test('a re-plan\'s report counts kept tasks as built and leaves dropped ones out', async () => {
   const { result } = await run(replanArgs, { plan: replanned })
   assert.match(result.report, /^- Build: done, eeeeeee\.\.[0-9a-f]{7}\. Tasks: 3 of 3$/m)
+})
+
+test('a task finding is routed by the design\'s robustness level', async () => {
+  const one = { 'review-1': () => ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F({ severity: 'medium', likelihood: 'remote' })], polish: [], pr_notes: [] }) }
+  const prod = await run(start, one); assert.ok(prod.calls.some(c => c.label === 'task-1-raised'))
+  const personal = await run({ ...start, design: 'Robustness: personal\n\nTHE-DESIGN' }, one)
+  assert.ok(!personal.calls.some(c => /^task-1-/.test(c.label))); assert.equal(personal.result.backlog.length, 1)
+  const proto = await run({ ...start, design: 'Robustness: prototype\n\nTHE-DESIGN' }, one)
+  assert.equal(proto.result.dropped.length, 1); assert.equal(proto.result.backlog.length, 0)
+})
+test('a blocked finding goes to the fix loop and is re-reviewed; a raised one is fixed or declined without re-review', async () => {
+  const { calls } = await run(start, { review: (p, l) => l === 'review-1' ? ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F(), F({ id: 'T1-2', severity: 'low', likelihood: 'likely' })], polish: [], pr_notes: [] }) : defaultsReview() })
+  const fix = calls.find(c => c.label === 'task-1-fix-r1'); assert.match(fix.prompt, /T1-1/); assert.match(fix.prompt, /T1-2/)
+  const rr = calls.find(c => c.label === 'task-1-re-review-r1'); assert.match(rr.prompt, /T1-1/); assert.doesNotMatch(rr.prompt, /T1-2/)
+})
+test('no reviewer schema has a fix field, Critical, Minor, must_fix or plan_mandated', async () => {
+  const { calls } = await run(start)
+  for (const c of calls) assert.doesNotMatch(JSON.stringify(c.opts.schema || {}), /"fix"|Critical|Minor|must_fix|plan_mandated|"declined"/, c.label)
+})
+test('the task reviewer and re-reviewer get the plan\'s Review Focus and Global Constraints, and the reviewers the test-weakening paragraph', async () => {
+  const { prompt } = await run(start, { review: (p, l) => l === 'review-1' ? ({ spec_verdict: 'pass', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F()], polish: [], pr_notes: [] }) : defaultsReview() })
+  for (const l of ['review-1', 'task-1-re-review-r1']) { assert.match(prompt(l), /RF/); assert.match(prompt(l), /GC/) }
+  for (const l of ['review-1', 'final-review']) assert.ok(prompt(l).includes('Test weakening. A change that weakens an existing test is a blocking finding'))
+  assert.doesNotMatch(prompt('review-1'), /never Minor/)
+})
+test('the planner writes Review Focus by the robustness level', async () => {
+  const { prompt } = await run({ ...start, design: 'Robustness: prototype\n\nX' })
+  assert.match(prompt('plan'), /robustness level is prototype/); assert.match(prompt('plan'), /none beyond the main path/)
+})
+test('there is no deferral check, and the write-up sees only reviewer-facing items', async () => {
+  const { calls, prompt } = await run(start)
+  assert.ok(!calls.some(c => /deferral/.test(c.label)))
+  assert.doesNotMatch(prompt('write-up'), /Deferred minor findings|Set aside by the final review/)
+})
+test('a stale PR text note from a reviewer reaches the write-up and never pauses or blocks', async () => {
+  const { result, prompt } = await run(start, { 'final-review': () => ({ summary: 'S', ready: 'Yes', findings: [], polish: [], pr_notes: ['The description still says v1.'] }) })
+  assert.equal(result.status, 'done'); assert.match(prompt('write-up'), /The description still says v1\./)
+})
+test('implementers are told never to open a pull request', async () => {
+  const { prompt } = await run(start); assert.match(prompt('implement-1'), /Never open a pull request/)
+})
+test('a gap the verifier confirms becomes a blocked completeness finding', async () => {
+  const { prompt } = await run(start, { 'review-1': () => ({ ...defaultsReview(), cannot_verify: ['flag is read'] }), 'verify-1': () => ({ gaps: ['cli.js:9 never reads the flag'] }) })
+  assert.match(prompt('task-1-fix-r1'), /- T1-G1 \(blocked · completeness · medium, likely\): cli\.js:9 never reads the flag Case: the requirement as the task states it/)
+})
+test('a raised finding from a re-review is given to one more implementer call, not re-reviewed', async () => {
+  const { calls } = await run(start, { ...oneFinding,
+    're-review': () => ({ results: [{ id: 'T1-1', addressed: true, evidence: 'x.js:1' }], new_findings: [], out_of_scope: [F({ id: 'T1-R1-1', severity: 'low', likelihood: 'likely', text: 'y.js:2 log typo' })] }) })
+  const labels = calls.map(c => c.label)
+  assert.ok(labels.indexOf('task-1-raised') > labels.indexOf('task-1-re-review-r1'))
+  assert.match(calls.find(c => c.label === 'task-1-raised').prompt, /decline it with a reason in your report; these are not re-reviewed:\n- T1-R1-1 \(raised/)
+  assert.ok(!labels.includes('task-1-re-review-r2'))
+})
+test('polish reaches the implementer with its exact replacement text', async () => {
+  const { prompt } = await run(start, { 'review-1': () => ({ ...defaultsReview(), polish: [{ file: 'a.js', line: 3, text: 'const total = 0' }] }) })
+  assert.match(prompt('task-1-raised'), /a\.js:3[\s\S]*const total = 0/)
+})
+test('a polish replacement holding backticks is fenced past them', async () => {
+  const { prompt } = await run(start, { 'review-1': () => ({ ...defaultsReview(), polish: [{ file: 'a.md', line: 1, text: 'use ```js here' }] }) })
+  assert.ok(prompt('task-1-raised').includes('````\nuse ```js here\n````'))
 })

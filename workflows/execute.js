@@ -13,17 +13,21 @@ export const meta = {
 //   feedback     for a review round: [{ id, text }] from the PR's review and the user
 //   round, pr    the round number and the PR's current description
 //   head         for a review round: the branch's commit id before the round
-//   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, deferred,
-//                parked, declined, surfaced, decision, head }. source is 'paused' or 'failed' when the earlier run's result
-//                exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, deferred, parked,
-//                declined and surfaced are empty); decision is the decision-log text added since the pause, or ''; head is
-//                the branch's current commit. Each planned task comes back kept, revised, new or dropped,
+//   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog,
+//                open_findings, parked, surfaced, decision, head }. source is 'paused' or 'failed' when the earlier run's
+//                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog,
+//                open_findings, parked and surfaced are empty); decision is the decision-log text added since the pause, or
+//                ''; head is the branch's current commit. Each planned task comes back kept, revised, new or dropped,
 //                and only revised and new tasks are built.
 //
 // Every agent runs in the session's working directory, the worktree, as a dev-work worker: it gets only
 // its prompt, never the threads tools. Everything passes as text in prompts and structured results; no
 // file is an interface between agents and no agent exists only to run a command. The run's record is its
 // transcript, and a relaunch in the same session replays completed agents.
+//
+// Reviewers report failures, never fixes, each with kind, severity, likelihood and a case. Code routes each to a
+// disposition from the design's robustness level (the shared routing block below): blocked findings go to the fix
+// loop and are re-reviewed, raised ones are fixed or declined without re-review, backlog and drop are recorded.
 //
 // The implementer, task reviewer, re-reviewer and branch reviewer prompts are adapted from Superpowers
 // 7.0.1 (subagent-driven-development's implementer, task-reviewer and re-review templates, and
@@ -89,8 +93,12 @@ const str = { type: 'string' }, bool = { type: 'boolean' }, int = { type: 'integ
 const SHA = { type: 'string', pattern: '^[0-9a-f]{40}$', description: 'the full 40-character commit id from `git rev-parse HEAD`, nothing else' }
 const obj = (props, req = Object.keys(props)) => ({ type: 'object', properties: props, required: req })
 const arr = items => ({ type: 'array', items })
-const SEV = { type: 'string', enum: ['Critical', 'Important', 'Minor'] }
-const FINDING = obj({ id: str, severity: SEV, text: str, consequence: { type: 'string', description: 'what actually goes wrong, and for whom, if this ships as it is' }, plan_mandated: bool }, ['id', 'severity', 'text', 'consequence'])
+const oneOf = values => ({ type: 'string', enum: values })
+// The design's robustness level, which routes every finding in this run.
+const LEVEL = robustnessOf(A.design)
+const FINDING = obj({ id: str, kind: oneOf(KIND_VALUES), severity: oneOf(SEVERITY_VALUES), likelihood: oneOf(LIKELIHOOD_VALUES),
+  text: { type: 'string', description: 'file:line, what goes wrong and why; no fix' }, case: { type: 'string', description: 'a concrete input or state where it happens' } })
+const POLISH = obj({ file: str, line: int, text: { type: 'string', description: 'the exact replacement for that line' } })
 const PLAN = obj({ overview: str, global_constraints: str, review_focus: str, assumptions: arr(str), follow_ups: arr(str), tasks: arr(obj({ n: int, title: str, text: str })) })
 const DISPOSITIONS = ['kept', 'revised', 'new', 'dropped']
 const REPLAN = { ...PLAN, properties: { ...PLAN.properties, tasks: arr(obj({ n: int, title: str, text: str, disposition: { type: 'string', enum: DISPOSITIONS }, reason: str, from: { type: 'integer', description: 'for a kept or revised task, the old plan task number it comes from, as the outcomes list numbers it' } }, ['n', 'title', 'text', 'disposition', 'reason'])) } }
@@ -101,8 +109,9 @@ const IMPL = obj({
   report: { type: 'string', description: 'the full report described under Report Format' },
   red: { type: 'string', description: 'the test command and its failing output before you implemented, or "not applicable: " and why' },
 }, ['status', 'head_sha', 'summary', 'report', 'red'])
-const REVIEW = obj({ spec_verdict: { type: 'string', enum: ['pass', 'fail'] }, cannot_verify: arr(str), quality_verdict: { type: 'string', enum: ['Approved', 'Needs fixes'] }, findings: arr(FINDING) })
-const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(str) })
+const REVIEW = obj({ spec_verdict: { type: 'string', enum: ['pass', 'fail'] }, cannot_verify: arr(str), quality_verdict: { type: 'string', enum: ['Approved', 'Needs fixes'] }, findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
+const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING) })
+const FINAL = obj({ summary: str, ready: oneOf(['Yes', 'No', 'With fixes']), findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
 // A finding counts as addressed only with evidence: a bare "addressed" from a quick look doesn't close it.
 const closed = rr => new Set(rr.results.filter(r => r.addressed && (r.evidence || '').trim()).map(r => r.id))
 const QUESTION = obj({ question: str, reason: { type: 'string', enum: ['expensive to reverse', 'scope creep'] }, why: str, if_guessed: str, options: arr(str), recommendation: str })
@@ -118,15 +127,41 @@ const FOOTER = '\n\n---\nWritten by agents with [dev-work](https://github.com/se
 // Tolerant of CRLF (a description edited on GitHub comes back with \r\n), a changed link or a missing period.
 const FOOTER_RE = /\n*-{3,}[ \t]*\n[ \t]*Written by agents with \[dev-work\]\([^)]*\)\.?[ \t]*/g
 const withFooter = body => body.replace(/\r\n/g, '\n').replace(FOOTER_RE, '').trimEnd() + FOOTER
-const LOCAL = 'Work only in this checkout, your current directory: commit on the current branch, never push or touch a remote. Add every change as a new commit: never amend, rebase, reset or otherwise rewrite commits, and never force-add ignored files (no `git add -f`). Put any scratch files in .dev-work/scratch/ in this checkout, never anywhere else.'
+const LOCAL = 'Work only in this checkout, your current directory: commit on the current branch, never push or touch a remote. Never open a pull request. Add every change as a new commit: never amend, rebase, reset or otherwise rewrite commits, and never force-add ignored files (no `git add -f`). Put any scratch files in .dev-work/scratch/ in this checkout, never anywhere else.'
 const NO_SUB = 'Do all of this yourself. Never spawn a subagent to do part of it, and above all never spawn a reviewer to check your work.'
 const INPUTS = (A.inputs || []).length ? `\nInput files the design names are in .dev-work/inputs/:\n${A.inputs.map(i => `- .dev-work/inputs/${i.name}: ${i.description}`).join('\n')}` : ''
-const wrong = f => f.consequence ? ` What goes wrong: ${f.consequence}` : ''
-const fmt = fs => fs.map(f => `- ${f.id} (${f.severity}): ${f.text}${wrong(f)}`).join('\n')
+// A finding as the fixers and re-reviewers see it. Review-round feedback carries only an id, a disposition and text.
+const fmt = fs => fs.map(f => {
+  const tags = [f.disposition, f.kind, f.severity && `${f.severity}, ${f.likelihood}`].filter(Boolean).join(' · ')
+  return `- ${f.id}${tags ? ` (${tags})` : ''}: ${f.text}${f.case ? ` Case: ${f.case}` : ''}`
+}).join('\n')
+// Raised findings and polish, given to an implementer beside the blocked findings, or on their own.
+// The replacement is fenced past any run of backticks in it, so it reaches the implementer exactly.
+const fenced = text => { const f = '`'.repeat(Math.max(3, ...(String(text).match(/`+/g) || []).map(r => r.length + 1))); return `${f}\n${text}\n${f}` }
+const polishLines = ps => ps.map(p => `- Polish ${p.file}:${p.line}: replace that line with exactly:\n${fenced(p.text)}`).join('\n')
+const unreviewed = ({ raised, polish }) => !(raised.length || polish.length) ? ''
+  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}`
 const same = (a, b) => !!a && !!b && a === b
 
-const rulings = [], parked = [], deferred = [], declined = [], surfaced = [], carry = []
+const rulings = [], parked = [], surfaced = [], carry = []
+// backlog: for later, offered as todos at close. dropped: the run's record only. rerouted: findings the arbiter
+// re-routed (filled from Task 9 on). pr_notes: stale pull request text, for the write-up. open_findings: what was
+// open when the run paused or failed.
+const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = []
 const rule = (...lines) => rulings.push(...lines)
+// Sets each finding's disposition once, from its severity and likelihood at this design's level, and records the
+// ones that leave the run. Returns those the run still acts on.
+const routeFindings = (findings, prefix) => {
+  const blocked = [], raised = []
+  for (const f of findings) {
+    const g = { ...f, disposition: route(f.severity, f.likelihood, LEVEL) }
+    if (g.disposition === 'blocked') blocked.push(g)
+    else if (g.disposition === 'raised') raised.push(g)
+    else if (g.disposition === 'backlog') backlog.push(`${prefix} ${g.id}: ${g.text}`)
+    else dropped.push(`${prefix} ${g.id}: ${g.text} (${g.severity}, ${g.likelihood} at ${LEVEL})`)
+  }
+  return { blocked, raised }
+}
 
 // Re-plan mode: the earlier run's rulings and findings carry over, marked as such, and the branch's
 // current commit is where building resumes.
@@ -136,9 +171,9 @@ const RP = A.replan || null
 const replanHeadOk = !!RP && /^[0-9a-f]{40}$/.test(RP.head || '')
 if (RP) {
   rule(...(RP.rulings || []).map(x => `Before the re-plan: ${x}`))
-  deferred.push(...(RP.deferred || []).map(x => `before the re-plan: ${x}`))
+  backlog.push(...(RP.backlog || []).map(x => `before the re-plan: ${x}`))
+  open_findings.push(...(RP.open_findings || []).map(x => `before the re-plan: ${x}`))
   parked.push(...(RP.parked || []).map(x => `before the re-plan: ${x}`))
-  declined.push(...(RP.declined || []).map(x => `before the re-plan: ${x}`))
   surfaced.push(...(RP.surfaced || []).map(x => `before the re-plan: ${x}`))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
@@ -165,7 +200,6 @@ const entries = []            // outcomes of the tasks finished so far
 let current = null            // { n, base } of the task in hand
 let openNow = null            // { prefix, items }: the findings open in whichever phase is running
 let branchHead = replanHeadOk ? RP.head : A.base
-const verdicts = []
 const outcomes = () => !plan ? [] : plan.tasks.map(t => {
   const done = entries.find(e => e.task === t.n)
   if (done) return done
@@ -177,10 +211,10 @@ const replanCounts = () => Object.fromEntries(DISPOSITIONS.map(d => [d, plan.tas
 const result = (status, extra = {}) => {
   // The task in hand has not passed review: the findings still open on it go into the failed result.
   const tasks = outcomes()
-  // Whatever is open in the running phase (task, final review or review round) is parked on any failure or pause.
-  if (openNow && (status === 'failed' || status === 'paused')) parkOpen(openNow.prefix, openNow.items, status)
+  // Whatever is open in the running phase (task, final review or review round) is recorded on any failure or pause.
+  if (openNow && (status === 'failed' || status === 'paused')) recordOpen(openNow.prefix, openNow.items, status)
   openNow = null
-  const obj = { status, head: branchHead, plan: planText, tasks, verdicts, rulings, parked, deferred, declined, surfaced, carried: carry,
+  const obj = { status, head: branchHead, plan: planText, tasks, rulings, parked, surfaced, backlog, dropped, rerouted, pr_notes, open_findings, carried: carry,
     ...(RP && plan ? { replan_counts: replanCounts() } : {}), ...extra }
   return { ...obj, report: reportOf(obj) }
 }
@@ -195,7 +229,7 @@ const reportOf = r => {
   const list = parts => parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ')
   if (r.status === 'paused') {
     const m = /^task (\d+)$/.exec(r.at || '')
-    // A review round's `at` repeats the round ("round 2", "round 2 deferral check"): drop it from the line.
+    // A review round's `at` repeats the round ("round 2"): drop it from the line.
     const rest = review ? String(r.at || '').replace(new RegExp(`^round ${R}\\b\\s*`), '') : null
     const where = m ? ` at task ${m[1]} of ${counted.length}` : review ? (rest ? ` at the ${rest}` : '') : ` at ${r.at}`
     return `- ${prefix} paused${where}, ${range}`
@@ -217,15 +251,13 @@ const reportOf = r => {
   lines.push(`- Build: done, ${range}. Tasks: ${built} of ${counted.length}`)
   const s = (r.surfaced || []).length
   if (s) lines.push(`- Needs you: ${s} surfaced decision${s === 1 ? '' : 's'}`)
-  const left = list([[(r.deferred || []).length, 'deferred'], [(r.parked || []).length, 'parked'], [(r.declined || []).length, 'declined']])
-  if (left) lines.push(`- Left out: ${left}`)
+  const later = (r.backlog || []).length
+  if (later) lines.push(`- For later: ${later}`)
   return lines.join('\n')
 }
-// Findings still open when a question ends the run are parked, so the pause holds them.
+// Findings still open when a question or a failure ends the run are recorded, so the result holds them.
 const setOpen = (prefix, items) => { openNow = items && items.length ? { prefix, items } : null }
-const parkOpen = (prefix, open, how = 'paused') => open.forEach(f => parked.push(`${prefix} ${f.id}: ${f.text}${wrong(f)} (open when the run ${how})`))
-// What the breakers surfaced for a human is parked too when a later question pauses the run.
-const parkSurfaced = () => surfaced.splice(0).forEach(x => parked.push(`${x} (surfaced for a human; open when the run paused)`))
+const recordOpen = (prefix, open, how) => open.forEach(f => open_findings.push(`${prefix} ${f.id}: ${f.text}${f.case ? ` Case: ${f.case}` : ''} (open when the run ${how})`))
 const pause = (question, at, extra = {}) => result('paused', { at, question, ...extra })
 // A pause with no question from an agent: the run says what it could not settle.
 const plainQuestion = (question, ifGuessed) => ({ question, reason: 'expensive to reverse', why: 'the run could not settle this without guessing', if_guessed: ifGuessed, options: [], recommendation: '(none given)' })
@@ -310,10 +342,13 @@ Return in summary, under 15 lines: the commits created (short id and subject), a
 
 Use DONE_WITH_CONCERNS if you completed the work but have doubts about correctness. Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT if you need information that wasn't provided. Never silently produce work you're unsure about.`
 
-const TRACE = 'Before you rate a finding Minor or call it harmless, and for anything the change removes, moves or recreates (a file, a directory, a worktree, saved state), trace what later reads or relies on it, in this change and in the code around it. Ask what breaks because it is gone, not only whether anything is lost.'
+const TRACE = 'Before you judge a finding low or remote, or call it harmless, and for anything the change removes, moves or recreates (a file, a directory, a worktree, saved state), trace what later reads or relies on it, in this change and in the code around it. Ask what breaks because it is gone, not only whether anything is lost.'
 const diffCommands = (from, to) => `\`git log --oneline ${from}..${to}\`, \`git diff --stat ${from}..${to}\` and \`git diff ${from}..${to}\``
+const FOCUS = focus => `Review Focus from the plan: failures no task's tests may exercise; check the ones this task owns.\n${focus || '(none)'}`
+const POLISH_ASK = 'polish: exact edits that lead nobody astray (a clearer name, a wrong comment, a typo), each with its file, its line and the exact replacement text for that line. An edit that could change behaviour is a finding, not polish.'
+const PR_NOTES_ASK = "pr_notes: a note for each place the pull request's text (its title or description) is stale or wrong. That is never a finding; leave the list empty when there is none."
 
-const taskReviewerPrompt = ({ n, title, text, constraints, report, concerns, base, head, evidenceOnly, revising }) => `You are reviewing one task's implementation: first whether it matches its requirements, then whether it is well-built. This is a task-scoped gate, not a merge review; a broad whole-branch review happens separately after all tasks are complete.
+const taskReviewerPrompt = ({ n, title, text, constraints, focus, report, concerns, base, head, evidenceOnly, revising }) => `You are reviewing one task's implementation: first whether it matches its requirements, then whether it is well-built. This is a task-scoped gate, not a merge review; a broad whole-branch review happens separately after all tasks are complete.
 
 ## What Was Requested
 
@@ -323,6 +358,8 @@ ${text}
 
 Global constraints from the design and plan that bind this task:
 ${constraints}
+
+${FOCUS(focus)}
 ${revising ? `${revising}\n\nBecause this task revises code already on the branch before Base, a requirement that code already on the branch meets is not Missing, and a listed file the diff never touches is not a Missing finding for that reason alone: put such requirements in cannot_verify, so they are checked in the code.\n` : ''}
 ## What the Implementer Claims They Built
 
@@ -351,6 +388,8 @@ The implementer already ran the tests and reported results with TDD evidence for
 
 Warnings or other noise in the implementer's reported test output are findings: test output should be pristine. If the report's test evidence is missing, report that as a gap.
 
+${TEST_WEAKENING}
+
 ## Part 1: Spec Compliance
 
 Compare the diff against What Was Requested:
@@ -372,20 +411,18 @@ Point at evidence: file:line for every finding.
 
 ## Calibration
 
-For every finding, ask what actually goes wrong, and for whom (a person or an agent using the software), if this ships as it is, and write the answer in consequence. A finding where something real goes wrong is Critical or Important and is fixed in this task, never Minor. Minor is only for findings where nothing goes wrong for anyone.
-
-Categorize issues by actual severity. Not everything is Critical. Important means this task cannot be trusted until it is fixed: incorrect or fragile behavior, a missed requirement, or maintainability damage you would block a merge over (verbatim duplication of a logic block, swallowed errors, tests that assert nothing). "Coverage could be broader" and polish suggestions are Minor. If the plan or task explicitly mandates something this rubric calls a defect, that is a finding: report it as Important with plan_mandated set. Acknowledge what was done well before listing issues; accurate praise helps the implementer trust the rest.
+${FINDING_GUIDE}
 
 ## Output
 
-spec_verdict: pass or fail. cannot_verify: the requirements you couldn't verify from the diff alone, each saying what should be checked. quality_verdict: Approved or Needs fixes. findings: each with an id T${n}-1, T${n}-2 and so on, its severity, and the text: file:line, what's wrong, why it matters, how to fix it if not obvious. Each finding also has its consequence: what goes wrong, and for whom.`
+spec_verdict: pass or fail. cannot_verify: the requirements you couldn't verify from the diff alone, each saying what should be checked. quality_verdict: Approved or Needs fixes. findings: each with an id T${n}-1, T${n}-2 and so on, its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). ${POLISH_ASK} ${PR_NOTES_ASK}`
 
-const reReviewPrompt = ({ task, findings, reports, fixBase, head, idPrefix }) => `You are re-reviewing a fix round. A previous review produced findings; an implementer has attempted to fix them. Your job is to verdict each finding and inspect the fix diff, nothing else.
+const reReviewPrompt = ({ task, constraints, focus, findings, reports, fixBase, head, idPrefix }) => `You are re-reviewing a fix round. A previous review produced findings; an implementer has attempted to fix them. Your job is to verdict each finding and inspect the fix diff, nothing else.
 
 ## The Task
 
 ${task}
-
+${constraints ? `\nGlobal constraints from the design and plan that bind this task:\n${constraints}\n\n${FOCUS(focus)}\n` : ''}
 ## The Findings Under Verification
 
 ${findings}
@@ -405,7 +442,7 @@ Your review is read-only on this checkout. Do not mutate the working tree, the i
 
 ## Scope
 
-Your scope is the findings list and the fix diff. Verdict every finding. Inspect the fix diff for new problems the fix itself introduced. Don't re-review code the fix didn't touch: an issue entirely outside the fix diff goes in out_of_scope; it doesn't block and doesn't extend the loop.
+Your scope is the findings list and the fix diff. Verdict every finding. Inspect the fix diff for new problems the fix itself introduced. Don't re-review code the fix didn't touch: an issue you see entirely outside the fix diff goes in out_of_scope, reported the same way as a new finding.
 
 A finding counts as addressed if the specific defect no longer exists, or if the report shows with evidence that it should not change. "Attempted" is not addressed.
 
@@ -413,11 +450,15 @@ A finding counts as addressed if the specific defect no longer exists, or if the
 
 The implementer re-ran the tests covering the amended code and reported the results. Treat the report as unverified claims: confirm it names the covering tests and shows their output, and verify the claims against the diff. Don't re-run the suite; run a focused test only for a specific doubt no existing run answers.
 
+## Findings
+
+${FINDING_GUIDE}
+
 ## Output
 
-results: each finding's id, addressed true or false, and evidence: the file:line that shows it fixed, or the report's evidence that it should not change. A finding with no evidence stays open. new_findings: anything the fix itself broke or introduced, with severity and file:line, ids ${idPrefix}1, ${idPrefix}2 and so on. For each one, ask what actually goes wrong, and for whom (a person or an agent using the software), if this ships as it is, and write the answer in consequence. A finding where something real goes wrong is Critical or Important, never Minor; Minor is only for findings where nothing goes wrong for anyone. out_of_scope: issues entirely outside the fix diff.`
+results: each finding's id, addressed true or false, and evidence: the file:line that shows it fixed, or the report's evidence that it should not change. A finding with no evidence stays open. new_findings: anything the fix itself broke or introduced, ids ${idPrefix}1, ${idPrefix}2 and so on, each with its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). out_of_scope: issues entirely outside the fix diff, in the same form, numbered on from new_findings.`
 
-const branchReviewerPrompt = ({ planText, base, head, triage }) => `You are a Senior Code Reviewer with expertise in software architecture, design patterns, and best practices. Your job is to review completed work against its design and plan and identify issues before it merges.
+const branchReviewerPrompt = ({ planText, base, head }) => `You are a Senior Code Reviewer with expertise in software architecture, design patterns, and best practices. Your job is to review completed work against its design and plan and identify issues before it merges.
 
 ## What Was Implemented
 
@@ -455,22 +496,15 @@ Your review is read-only on this checkout. Do not mutate the working tree, the i
 - Production readiness: migration strategy if schema changed, backward compatibility, documentation, no obvious bugs.
 - ${TRACE}
 
-## Declined to Judge
+${TEST_WEAKENING}
 
-Before your verdict, list every behavior you considered and set aside as outside the plan or design, one line each, with the reason. Nothing you set aside is dropped silently: each line goes to an independent check that fixes it, defers it with a reason, or asks the user. An empty list means you set nothing aside.
+## Findings
 
-## Earlier Findings to Triage
-
-These were deferred as Minor or parked during the task reviews. Set must_fix on any that must be fixed before merge, as a Minor finding if it isn't already one:
-${triage || '(none)'}
-
-## Calibration
-
-Categorize issues by actual severity: Critical (bugs, security issues, data loss risks, broken functionality), Important (architecture problems, missing features, poor error handling, test gaps), Minor (style, optimization, documentation polish). Not everything is Critical. Be specific (file:line), explain why each issue matters, and give a clear verdict.
+${FINDING_GUIDE}
 
 ## Output
 
-summary: your assessment and its reasoning, including what's done well, and your recommendations. declined: the Declined to Judge lines. ready: Yes, No or With fixes. findings: ids F-1, F-2 and so on, each with severity, must_fix where it applies, and the text: file:line, what's wrong, why it matters, how to fix it.`
+summary: your assessment and its reasoning, including what's done well. ready: Yes, No or With fixes. findings: ids F-1, F-2 and so on, each with its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). ${POLISH_ASK} ${PR_NOTES_ASK}`
 
 // The ruler makes the calls Superpowers leaves to its controller.
 const ruler = (question, schema, label, phase) => ag(`You make the judgment calls a person would make while a plan is built task by task by implementer and reviewer agents, for the run building the design below. The design is the binding authority, the plan is its argument, and your judgment settles what neither answers. Read the code as needed; don't change it.
@@ -490,32 +524,63 @@ ${question}
 Write every decision as "Ruling: <what you decided>; why: <why>; cost if wrong: <what it costs if wrong>". Decide everything that is cheap to reverse; nobody answers questions while the run is going. ${ASKING}`,
   { label, phase, schema, model: 'opus', effort: 'high' })
 
-// Fix rounds on a set of findings: a fresh implementer per round (rounds 1-3 on the given model, 4-5 one
-// tier up), each followed by a scoped re-review. Returns the findings still open and the new head.
-const fixLoop = async ({ open, head, model, label, phase, fixPrompt, task, idPrefix, onDeferred, onRound, track = () => {} }) => {
+// Fix rounds on the blocked findings: a fresh implementer per round (rounds 1-3 on the given model, 4-5 one tier
+// up), each followed by a scoped re-review of the blocked findings only. Raised findings and polish ride along as a
+// second list the fixer fixes or declines, never re-reviewed. What a re-review reports is routed with `prefix`:
+// blocked joins the open findings, raised the next round's second list. Returns the blocked findings still open, the
+// new head, and the raised findings and polish no fixer has been given yet.
+const fixLoop = async ({ open, raised = [], polish = [], head, model, label, phase, fixPrompt, task, constraints, focus, idPrefix, prefix, onRound, track = () => {} }) => {
   const reports = []
-  track(open)
+  let extra = { raised, polish }
+  const show = () => track(open.concat(extra.raised))
+  show()
   for (let round = 1; open.length && round <= CAP; round++) {
     const fixBase = head, fixModel = round <= 3 ? model : up(model)
-    const fix = await ag(fixPrompt(round, reports, open), { label: `${label}-fix-r${round}`, phase, schema: IMPL, model: fixModel, effort: effort(fixModel) })
+    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `${label}-fix-r${round}`, phase, schema: IMPL, model: fixModel, effort: effort(fixModel) })
     if (!fix) return { open, head, failed: `${label} fix round ${round}` }
+    extra = { raised: [], polish: [] }
     head = branchHead = fix.head_sha
     reports.push(`Fix round ${round}:\n${fix.report}`)
-    const rr = await ag(reReviewPrompt({ task, findings: fmt(open), reports: reports.join('\n\n'), fixBase, head, idPrefix: `${idPrefix}R${round}-` }),
+    show()
+    const rr = await ag(reReviewPrompt({ task, constraints, focus, findings: fmt(open), reports: reports.join('\n\n'), fixBase, head, idPrefix: `${idPrefix}R${round}-` }),
       { label: `${label}-re-review-r${round}`, phase, schema: REREVIEW, model: 'sonnet', effort: 'medium' })
     if (!rr) return { open, head, failed: `${label} re-review round ${round}` }
     // A finding counts as addressed only if the re-review says so: one it skips stays open.
     const addressed = closed(rr)
-    rr.new_findings.filter(f => f.severity === 'Minor').map(f => `${f.id} ${f.text}`).concat(rr.out_of_scope).forEach(onDeferred)
-    const before = open.length
-    open = open.filter(f => !addressed.has(f.id)).concat(rr.new_findings.filter(f => f.severity !== 'Minor'))
-    track(open)
-    onRound(round, before - (open.length - rr.new_findings.filter(f => f.severity !== 'Minor').length), open.length, fixBase, head)
+    const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], prefix)
+    open = open.filter(f => !addressed.has(f.id)).concat(found.blocked)
+    extra.raised = found.raised
+    show()
+    onRound(round)
     // A fix agent that couldn't proceed ends the loop; the breaker rules on what's left.
-    if (fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') { open = open.map(f => ({ ...f, text: `${f.text} (the fix agent reported ${fix.status}: ${fix.summary})` })); track(open); break }
+    if (fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') { open = open.map(f => ({ ...f, text: `${f.text} (the fix agent reported ${fix.status}: ${fix.summary})` })); show(); break }
   }
-  return { open, head }
+  return { open, head, ...extra }
 }
+
+// Raised findings and polish no fix round took: one implementer call fixes or declines them, with no re-review.
+const fixRaised = async (extra, label, phase, prompt, model = 'sonnet') => {
+  if (!extra.raised.length && !extra.polish.length) return { report: '' }
+  const r = await ag(prompt(unreviewed(extra)), { label: `${label}-raised`, phase, schema: IMPL, model, effort: effort(model) })
+  if (!r) return { failed: `${label} raised findings` }
+  branchHead = r.head_sha
+  return { head: r.head_sha, report: r.report }
+}
+const raisedPrompt = context => list => `${context} Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
+
+## The Design
+
+${A.design}
+
+## Rulings Made in This Run
+
+${rulings.join('\n') || '(none)'}
+
+## The Findings
+
+${list}
+
+Return in report, per item, what changed or why you declined it, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed.`
 
 // The breaker: adjudicate findings still open after the cap.
 const breaker = async (context, open, choices, label, phase) => {
@@ -529,81 +594,6 @@ ${fmt(open)}`,
   return r
 }
 
-// ---------- The deferral check ----------
-// Everything headed for "not fixed" gets an independent look before anything is published: the reviewer
-// that labelled a finding and the session that wants to finish both have a stake in deferring it.
-const DEFERRAL = obj({ items: arr(obj({ id: str, consequence: str, verdict: { type: 'string', enum: ['resolve', 'defer', 'fixed'] }, needs_user: bool, reason: str })), question: QUESTION }, ['items'])
-const deferralCheck = async (head, phaseName) => {
-  const items = [...deferred.map(x => ({ from: 'deferred', text: x })), ...parked.map(x => ({ from: 'parked', text: x })), ...declined.map(x => ({ from: 'declined', text: x }))].map((x, i) => ({ id: `D-${i + 1}`, ...x }))
-  if (!items.length) return { head }
-  const c = await ag(`Findings from this run are about to be left out of the pull request: deferred as minor, set aside by the final review as outside the plan or design (declined), or parked. Each was set aside by whoever found it, and nobody has checked that call. Check it.
-
-## The Design
-
-${A.design}
-
-## The Findings
-
-${items.map(i => `- ${i.id} (${i.from}): ${i.text}`).join('\n')}
-
-For each finding, read the code it points at and work out what actually goes wrong, and for whom, if this branch ships as it is: a person or an agent using the software, not the code's tidiness. Write that in consequence, concretely, or "nothing goes wrong" with why. Then:
-- verdict resolve when something real goes wrong: content lost or silently overwritten, the software not doing what the design says, or an agent steered into doing the wrong thing. Set needs_user when fixing it needs the user's decision: the fix would contradict the design, or the conditions below for asking hold.
-- verdict defer when nothing concrete goes wrong, and say why in reason.
-- verdict fixed when the branch has already fixed it (a later fix may have), with the evidence in reason.
-${TRACE}
-Read only.
-
-${ASKING} Ask one question covering every finding with needs_user.`,
-    { label: `deferral-check`, phase: phaseName, model: 'opus', effort: 'high', schema: DEFERRAL })
-  if (!c) return { head, failed: 'deferral check' }
-  const byId = Object.fromEntries(items.map(i => [i.id, i.text])), fromId = Object.fromEntries(items.map(i => [i.id, i.from]))
-  const decided = new Set(c.items.map(x => x.id))
-  // A finding the check skipped is treated as needing resolution: it fails closed.
-  items.filter(i => !decided.has(i.id)).forEach(i => c.items.push({ id: i.id, consequence: 'not assessed', verdict: 'resolve', needs_user: false, reason: 'the check returned no verdict' }))
-  c.items.filter(x => byId[x.id] !== undefined).forEach(x => verdicts.push({ id: x.id, from: fromId[x.id], text: byId[x.id], consequence: x.consequence, verdict: x.verdict, needs_user: !!x.needs_user, reason: x.reason }))
-  const mine = c.items.filter(x => x.verdict === 'resolve' && x.needs_user && byId[x.id] !== undefined)
-  const fixList = c.items.filter(x => x.verdict === 'resolve' && !x.needs_user && byId[x.id] !== undefined).map(x => ({ id: x.id, severity: 'Important', text: `${byId[x.id]} What goes wrong if shipped: ${x.consequence}` }))
-  const listFor = x => (fromId[x.id] === 'parked' ? parked : fromId[x.id] === 'declined' ? declined : deferred)
-  deferred.length = 0; parked.length = 0; declined.length = 0
-  c.items.filter(x => x.verdict === 'defer' && byId[x.id] !== undefined).forEach(x => listFor(x).push(`${byId[x.id]} (left out because: ${x.reason})`))
-  mine.forEach(x => listFor(x).push(`${byId[x.id]} (needs the user's decision: ${x.consequence})`))
-  const askUser = () => (asks(c) ? c.question : plainQuestion(`These findings would cause real harm if shipped, and fixing them needs your decision:\n${mine.map(x => `- ${byId[x.id]}\n  What goes wrong: ${x.consequence}`).join('\n')}`, 'the harm ships, or the fix goes beyond what the design asked for'))
-  if (!fixList.length) return mine.length ? { head, question: askUser() } : { head }
-  // Keep each finding to be fixed in its own list until the re-review closes it, so a failure in between
-  // (a throw, a null return) still hands it to the next run.
-  const pending = c.items.filter(x => x.verdict === 'resolve' && !x.needs_user && byId[x.id] !== undefined).map(x => ({ list: listFor(x), entry: `${byId[x.id]} (judged harmful by the deferral check; fix pending)` }))
-  pending.forEach(p => p.list.push(p.entry))
-  const fix = await ag(`Fix these findings before this branch is published. Each was going to be left out; a check found it causes real harm. Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
-
-## The Design
-
-${A.design}
-
-## Rulings Made in This Run
-
-${rulings.join('\n') || '(none)'}
-
-## The Findings
-
-${fmt(fixList)}
-
-Return in report what changed per finding, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish.`,
-    { label: 'deferral-fix', phase: phaseName, schema: IMPL, model: 'sonnet', effort: 'medium' })
-  if (!fix) return { head, failed: 'deferral fix' }
-  branchHead = fix.head_sha
-  const rr = await ag(reReviewPrompt({ task: 'Findings that were going to be left out of the pull request, fixed because they cause real harm.', findings: fmt(fixList), reports: fix.report, fixBase: head, head: fix.head_sha, idPrefix: 'D-R-' }),
-    { label: 'deferral-re-review', phase: phaseName, schema: REREVIEW, model: 'sonnet', effort: 'medium' })
-  if (!rr) return { head: fix.head_sha, failed: 'deferral re-review' }
-  pending.forEach(p => { const i = p.list.indexOf(p.entry); if (i >= 0) p.list.splice(i, 1) })
-  const addressed = closed(rr)
-  const left = fixList.filter(f => !addressed.has(f.id)).concat(rr.new_findings.filter(f => f.severity !== 'Minor'))
-  rr.new_findings.filter(f => f.severity === 'Minor').map(f => `${f.id} ${f.text}`).concat(rr.out_of_scope).forEach(x => deferred.push(`${x} (found after the deferral check, not assessed)`))
-  left.forEach(f => deferred.push(`${f.text} (still open after the deferral fix)`))
-  if (mine.length) return { head: fix.head_sha, question: askUser(), fixed: fix.report }
-  if (left.length) return { head: fix.head_sha, question: plainQuestion(`These findings cause real harm and are still open after a fix:\n${fmt(left)}`, 'the harm ships in the pull request') }
-  return { head: fix.head_sha, fixed: fix.report }
-}
-
 // The run, wrapped so that an agent call that throws (a usage limit, an expired login) still ends with a
 // failed result carrying the state above. The body keeps its indentation to keep the diff readable.
 const main = async () => {
@@ -612,12 +602,12 @@ if (A.feedback) {
   phase('Review feedback')
   branchHead = A.head || A.base
   const R = A.round || 1
-  let open = A.feedback.map((f, i) => ({ id: f.id || `PR${R}-${i + 1}`, severity: 'Important', text: f.text }))
+  let open = A.feedback.map((f, i) => ({ id: f.id || `PR${R}-${i + 1}`, disposition: 'blocked', text: f.text }))
   const task = `Review round ${R} on the pull request for this branch. The design:\n\n${A.design}\n\nThe pull request's description:\n\n${A.pr || '(none)'}`
   const outcome = {}
   const loop = await fixLoop({
-    open, head: A.head, model: 'sonnet', label: `round-${R}`, phase: 'Review feedback', task, idPrefix: `PR${R}-`,
-    fixPrompt: (round, reports, items) => `A reviewer left this feedback on the pull request for this branch. ${round <= 3 ? `Fix round ${round} of ${CAP}.` : `Earlier attempts are below; you own the remaining items now.`}
+    open, head: A.head, model: 'sonnet', label: `round-${R}`, phase: 'Review feedback', task, idPrefix: `PR${R}-`, prefix: `round ${R}`,
+    fixPrompt: (round, reports, items, extra) => `A reviewer left this feedback on the pull request for this branch. ${round <= 3 ? `Fix round ${round} of ${CAP}.` : `Earlier attempts are below; you own the remaining items now.`}
 
 ## The Design
 
@@ -632,15 +622,18 @@ ${reports.length ? `\n## Earlier Fix Reports\n\n${reports.join('\n\n')}\n` : ''}
 ## The Feedback
 
 ${fmt(items)}
-
+${unreviewed(extra) ? `\n${unreviewed(extra)}\n` : ''}
 Address each item, re-run the tests that cover what you change, and commit. If an item is wrong or would contradict the design, don't change code for it: explain why in your report. ${LOCAL} ${NO_SUB}
 
 Return in report, per item: what changed, or why nothing should change, with evidence; the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed.`,
-    onDeferred: t => deferred.push(`round ${R} ${t}`),
     onRound: () => {},
     track: o => setOpen(`round ${R}`, o),
   })
   if (loop.failed) return result('failed', { stage: loop.failed })
+  const rx = await fixRaised(loop, `round-${R}`, 'Review feedback', raisedPrompt(`The re-review of review round ${R} on the pull request for this branch found these.`))
+  if (rx.failed) return result('failed', { stage: rx.failed })
+  if (rx.head) loop.head = rx.head
+  setOpen(`round ${R}`, loop.open)
   A.feedback.forEach((f, i) => { const id = f.id || `PR${R}-${i + 1}`; if (!loop.open.find(o => o.id === id)) outcome[id] = 'addressed' })
   if (loop.open.length) {
     const r = await breaker(`Review round ${R} on the pull request hit its cap of ${CAP} fix rounds.`, loop.open, 'surface', 'round-breaker', 'Review feedback')
@@ -655,10 +648,6 @@ Return in report, per item: what changed, or why nothing should change, with evi
       else { rule(`Round ${R}: ${d.ruling}`); surfaced.push(`${f.id}: ${f.text}; ruling: ${d.ruling}`) }
     }
   }
-  const dc = await deferralCheck(loop.head, 'Review feedback')
-  if (dc.failed) return result('failed', { stage: dc.failed })
-  if (dc.question) { parkSurfaced(); return pause(dc.question, `round ${R} deferral check`, { round: R, feedback: A.feedback }) }
-  loop.head = dc.head
   phase('Write-up')
   const w = await ag(`Write the replies to a review of a pull request, for a reader who knows only the pull request. Read what the round changed with \`git log\` and \`git diff\` on this branch as needed; change nothing.
 
@@ -690,6 +679,12 @@ if (RP && !replanHeadOk) return result('failed', { stage: 're-plan', error: `rep
 // In re-plan mode the planner also gets what the earlier run built and why the design changed.
 const listed = xs => (xs || []).map(x => `- ${x}`).join('\n') || '(none)'
 const outcomeLine = o => `- Task ${o.task}: ${o.title}: ${o.state}${o.commits ? `, commits ${o.commits}` : ''}${o.review ? `, review ${o.review}` : ''}${o.reason ? `, ${o.reason}` : ''}`
+// How much of the plan's Review Focus the robustness level asks for.
+const FOCUS_BY_LEVEL = {
+  production: 'as above.',
+  personal: 'only failures the user will actually hit, such as a re-run, a missing mount or a typo in a config file.',
+  prototype: 'none beyond the main path: leave the section empty.',
+}
 const replanSection = !RP ? '' : `
 ## Re-plan
 
@@ -719,7 +714,7 @@ ${RP.plan}
 
 ${(RP.tasks || []).map(outcomeLine).join('\n') || '(none)'}
 
-A task shown "in progress" was being built when the run ended and has not passed review: its commits may be code a reviewer rejected, or code nobody reviewed. Its open findings, if any, are in the Parked list below, marked open when the run paused or failed. Don't keep such a task without checking its code on the branch against its requirements and those findings, and say in its reason what you checked.
+A task shown "in progress" was being built when the run ended and has not passed review: its commits may be code a reviewer rejected, or code nobody reviewed. Its open findings, if any, are in the Open when the run ended list below. Don't keep such a task without checking its code on the branch against its requirements and those findings, and say in its reason what you checked.
 
 ### Rulings Made in the Earlier Run
 
@@ -727,14 +722,14 @@ ${listed(RP.rulings)}
 
 ### Findings Left Open
 
-Deferred:
-${listed(RP.deferred)}
+Backlog:
+${listed(RP.backlog)}
+
+Open when the run ended:
+${listed(RP.open_findings)}
 
 Parked:
 ${listed(RP.parked)}
-
-Set aside by the final review as outside the plan (declined):
-${listed(RP.declined)}
 `}
 The branch's head: ${RP.head}
 `
@@ -769,7 +764,7 @@ Each step is one action with a checkable result: write the failing test; run it 
 Everything before the first task:
 - a title, then **Goal** (one sentence), **Architecture** (2-3 sentences about the approach) and **Tech Stack**;
 - **Global Constraints:** the design's project-wide requirements (version floors, dependency limits, naming and copy rules, platform requirements), one line each, with exact values copied verbatim from the design. Every task's requirements implicitly include this section.
-- **Review Focus:** the five input classes or failure modes the design implies but no task's tests exercise that are most likely to bite a person using this software, one line each, naming the input or condition and the behavior a reasonable person would expect, most likely first. The design says what the software must do, not everything it will meet, and its silence on an input is not permission for that input to break the program. For each line, add the test that pins it to the task that owns the code.
+- **Review Focus:** the five input classes or failure modes the design implies but no task's tests exercise that are most likely to bite a person using this software, one line each, naming the input or condition and the behavior a reasonable person would expect, most likely first. The design says what the software must do, not everything it will meet, and its silence on an input is not permission for that input to break the program. For each line, add the test that pins it to the task that owns the code. This design's robustness level is ${LEVEL}: ${FOCUS_BY_LEVEL[LEVEL]}
 - the file structure.
 
 ## Each Task
@@ -842,6 +837,7 @@ for (let i = rulings.length - 1; i >= 0; i--) if (rulings[i].startsWith(CARRIED)
 rule(...pre.rulings.map(x => `Pre-flight: ${x}`))
 if (asks(pre)) return pause(pre.question, 'pre-flight')
 const constraints = plan.global_constraints || '(none)'
+const focus = plan.review_focus
 const modelFor = n => (pre.task_models.find(t => t.task === n) || {}).model || 'sonnet'
 
 // ---------- Tasks ----------
@@ -885,38 +881,30 @@ for (const t of plan.tasks) {
 
   // 3. Review the task
   const reviewer = atLeast(model, 'sonnet')
-  const review = await ag(taskReviewerPrompt({ n, title: t.title, text: t.text, constraints, revising, report: `${impl.report}\n\nFailing run before implementing (as reported):\n${impl.red}`, concerns: impl.status === 'DONE_WITH_CONCERNS' ? impl.summary : '', base, head, evidenceOnly }),
+  const review = await ag(taskReviewerPrompt({ n, title: t.title, text: t.text, constraints, focus, revising, report: `${impl.report}\n\nFailing run before implementing (as reported):\n${impl.red}`, concerns: impl.status === 'DONE_WITH_CONCERNS' ? impl.summary : '', base, head, evidenceOnly }),
     { label: `review-${n}`, phase: 'Tasks', schema: REVIEW, model: reviewer, effort: effort(reviewer) })
   if (!review) return result('failed', { stage: `review ${n}` })
   entry.review = `${review.spec_verdict}, ${review.quality_verdict}`
-  let open = review.findings.filter(f => f.severity !== 'Minor')
-  current.review = entry.review; current.open = open; setOpen(`T${n}`, open)
-  review.findings.filter(f => f.severity === 'Minor').forEach(f => deferred.push(`T${n} ${f.id}: ${f.text}${wrong(f)}`))
+  const routed = routeFindings(review.findings, `T${n}`)
+  let open = routed.blocked, raised = routed.raised
+  pr_notes.push(...(review.pr_notes || []))
+  current.review = entry.review; current.open = open.concat(raised); setOpen(`T${n}`, current.open)
 
-  // What the reviewer couldn't verify is checked against the code; findings the plan mandates are ruled on
+  // What the reviewer couldn't verify is checked against the code; each gap it confirms is a completeness finding
   if (review.cannot_verify.length) {
     const c = await ag(`Task ${n} of a plan, commits ${base}..${head} on this branch. The task:\n\n${t.text}\n\nThe task reviewer could not verify these requirements from the diff alone. Check each in the code, read only, and return each one that is a real gap, with file:line evidence; leave out the ones the code satisfies.\n${review.cannot_verify.join('\n')}`,
       { label: `verify-${n}`, phase: 'Tasks', model: 'sonnet', effort: 'medium', schema: obj({ gaps: arr(str) }) })
     if (!c) return result('failed', { stage: `verify ${n}` })
-    open = open.concat(c.gaps.map((g, i) => ({ id: `T${n}-G${i + 1}`, severity: 'Important', text: g })))
-    current.open = open; setOpen(`T${n}`, open)
-  }
-  const mandated = open.filter(f => f.plan_mandated)
-  if (mandated.length) {
-    const r = await ruler(`Task ${n} (commits ${base}..${head}). Rule on each plan-mandated finding against the plan text that mandates it; return in keep the ids that should go to the fix loop.\n${fmt(mandated)}`,
-      obj({ keep: arr(str), ...RULINGS }, ['keep', 'rulings']), `resolve-${n}`, 'Tasks')
-    if (!r) return result('failed', { stage: `resolve ${n}` })
-    rule(...r.rulings.map(x => `Task ${n}: ${x}`))
-    if (asks(r)) return pause(r.question, `task ${n}`)
-    open = open.filter(f => !f.plan_mandated || r.keep.includes(f.id))
-    current.open = open; setOpen(`T${n}`, open)
+    const gaps = routeFindings(c.gaps.map((g, i) => ({ id: `T${n}-G${i + 1}`, kind: 'completeness', severity: 'medium', likelihood: 'likely', text: g, case: 'the requirement as the task states it' })), `T${n}`)
+    open = open.concat(gaps.blocked); raised = raised.concat(gaps.raised)
+    current.open = open.concat(raised); setOpen(`T${n}`, current.open)
   }
 
   // 4. The fix loop
   const loop = await fixLoop({
-    open, head, model, label: `task-${n}`, phase: 'Tasks', idPrefix: `T${n}-`,
-    task: `Task ${n}: ${t.title}\n\n${t.text}`,
-    fixPrompt: (round, reports, items) => implementerPrompt({
+    open, raised, polish: review.polish || [], head, model, label: `task-${n}`, phase: 'Tasks', idPrefix: `T${n}-`, prefix: `T${n}`,
+    task: `Task ${n}: ${t.title}\n\n${t.text}`, constraints, focus,
+    fixPrompt: (round, reports, items, extra) => implementerPrompt({
       n, title: t.title, text: t.text, context, constraints, applicable: applicable(),
       fix: `${round <= 3 ? `Fix round ${round} of ${CAP}: this task has been implemented; here is the original report${reports.length ? ' and the earlier fix reports' : ''}.` : `A prior implementer attempted this task ${round - 1} times; you own it now. Here is what was tried.`}
 
@@ -924,15 +912,22 @@ Original report:
 ${impl.report}
 ${reports.length ? `\n${reports.join('\n\n')}\n` : ''}
 Fix these findings, re-run the tests that cover the amended code, and commit. Your report is the fix report: what you changed per finding, the covering tests, the command and the output. If a finding can't be fixed without changing the design, don't work around it: return BLOCKED and say in your report which design decision it needs.
-${fmt(items)}`,
+${fmt(items)}${unreviewed(extra) ? `\n\n${unreviewed(extra)}` : ''}`,
     }),
-    onDeferred: x => deferred.push(`T${n} ${x}`),
     onRound: round => { entry.rounds = round },
     track: o => { current.open = o; setOpen(`T${n}`, o) },
   })
   if (loop.failed) return result('failed', { stage: loop.failed })
   head = loop.head || head
   open = loop.open
+  // Raised findings and polish no fix round took get one implementer call, with no re-review.
+  const rx = await fixRaised(loop, `task-${n}`, 'Tasks', list => implementerPrompt({
+    n, title: t.title, text: t.text, context, constraints, applicable: applicable(),
+    fix: `This task has been implemented and reviewed. Original report:\n${impl.report}\n\nYour report is the fix report: per item, what you changed or why you declined it, the covering tests, the command and the output.\n\n${list}`,
+  }), model)
+  if (rx.failed) return result('failed', { stage: rx.failed })
+  if (rx.head) head = rx.head
+  current.open = open; setOpen(`T${n}`, open)
 
   // The breaker
   if (open.length) {
@@ -958,15 +953,17 @@ ${fmt(items)}`,
 
 // ---------- Final review ----------
 phase('Final review')
-const final = await ag(branchReviewerPrompt({ planText, base: A.base, head: lastHead, triage: [...deferred, ...parked].map(x => `- ${x}`).join('\n') }),
-  { label: 'final-review', phase: 'Final review', model: 'opus', effort: 'xhigh', schema: obj({ summary: str, declined: arr(str), ready: { type: 'string', enum: ['Yes', 'No', 'With fixes'] }, findings: arr(obj({ id: str, severity: SEV, must_fix: bool, text: str }, ['id', 'severity', 'text'])) }) })
+const final = await ag(branchReviewerPrompt({ planText, base: A.base, head: lastHead }),
+  { label: 'final-review', phase: 'Final review', model: 'opus', effort: 'xhigh', schema: FINAL })
 if (!final) return result('failed', { stage: 'final review' })
-declined.push(...(final.declined || []))
-let finalOpen = final.findings.filter(f => f.severity !== 'Minor' || f.must_fix)
-final.findings.filter(f => f.severity === 'Minor' && !f.must_fix).forEach(f => deferred.push(`final ${f.id}: ${f.text}`))
-setOpen('final', finalOpen)
+pr_notes.push(...(final.pr_notes || []))
+const fr = routeFindings(final.findings, 'final')
+let finalOpen = fr.blocked
+const finalExtra = { raised: fr.raised, polish: final.polish || [] }
+setOpen('final', finalOpen.concat(finalExtra.raised))
 let finalFix = ''
-if (finalOpen.length) {
+// One fix wave takes the blocked findings, which are re-reviewed, and the raised findings and polish, which are not.
+if (finalOpen.length || finalExtra.raised.length || finalExtra.polish.length) {
   const fixBase = lastHead
   const fix = await ag(`Fix these findings from the whole-branch review of this branch in one pass. Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
 
@@ -980,39 +977,42 @@ ${rulings.join('\n') || '(none)'}
 
 ## The Findings
 
-${fmt(finalOpen)}
+${[finalOpen.length ? `Fix these; each is re-reviewed:\n${fmt(finalOpen)}` : '', unreviewed(finalExtra)].filter(Boolean).join('\n\n')}
 
-Return in report what changed per finding, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish.`,
+Return in report, per finding, what changed or why you declined it, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish.`,
     { label: 'final-fix', phase: 'Final review', schema: IMPL, model: 'sonnet', effort: 'medium' })
   if (!fix) return result('failed', { stage: 'final fix' })
   lastHead = branchHead = fix.head_sha
   finalFix = fix.report
-  const rr = await ag(reReviewPrompt({ task: 'The whole branch, reviewed against the design and plan.', findings: fmt(finalOpen), reports: fix.report, fixBase, head: fix.head_sha, idPrefix: 'F-R-' }),
-    { label: 'final-re-review', phase: 'Final review', schema: REREVIEW, model: 'sonnet', effort: 'medium' })
-  if (!rr) return result('failed', { stage: 'final re-review' })
-  const addressed = closed(rr)
-  rr.new_findings.filter(f => f.severity === 'Minor').map(f => `${f.id} ${f.text}`).concat(rr.out_of_scope).forEach(x => deferred.push(`final ${x}`))
-  finalOpen = finalOpen.filter(f => !addressed.has(f.id)).concat(rr.new_findings.filter(f => f.severity !== 'Minor'))
   setOpen('final', finalOpen)
   if (finalOpen.length) {
-    const r = await breaker(`The final whole-branch review's single fix wave left these findings open. There is no second wave.`, finalOpen, 'surface', 'final-breaker', 'Final review')
-    if (!r) return result('failed', { stage: 'final breaker' })
-    rule(...r.rulings.map(x => `Final: ${x}`))
-    if (asks(r)) return pause(r.question, 'final')
-    setOpen()
-    for (const d of r.decisions) {
-      const f = finalOpen.find(x => x.id === d.id) || { id: d.id, text: '' }
-      if (d.decision === 'park') { rule(`Final: parked: ${f.id} ${f.text}; ruling: ${d.ruling}`); parked.push(`final ${f.id}: ${f.text}; ruling: ${d.ruling}`) }
-      else { rule(`Final: ${d.ruling}`); surfaced.push(`${f.id}: ${f.text}; ruling: ${d.ruling}`) }
+    const rr = await ag(reReviewPrompt({ task: 'The whole branch, reviewed against the design and plan.', findings: fmt(finalOpen), reports: fix.report, fixBase, head: fix.head_sha, idPrefix: 'F-R-' }),
+      { label: 'final-re-review', phase: 'Final review', schema: REREVIEW, model: 'sonnet', effort: 'medium' })
+    if (!rr) return result('failed', { stage: 'final re-review' })
+    const addressed = closed(rr)
+    const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], 'final')
+    finalOpen = finalOpen.filter(f => !addressed.has(f.id)).concat(found.blocked)
+    setOpen('final', finalOpen.concat(found.raised))
+    const rx = await fixRaised({ raised: found.raised, polish: [] }, 'final', 'Final review', raisedPrompt("The re-review of the whole-branch review's fix wave found these."))
+    if (rx.failed) return result('failed', { stage: rx.failed })
+    if (rx.head) lastHead = rx.head
+    if (rx.report) finalFix = `${finalFix}\n\nAfter the re-review:\n${rx.report}`
+    setOpen('final', finalOpen)
+    if (finalOpen.length) {
+      const r = await breaker(`The final whole-branch review's single fix wave left these findings open. There is no second wave.`, finalOpen, 'surface', 'final-breaker', 'Final review')
+      if (!r) return result('failed', { stage: 'final breaker' })
+      rule(...r.rulings.map(x => `Final: ${x}`))
+      if (asks(r)) return pause(r.question, 'final')
+      setOpen()
+      for (const d of r.decisions) {
+        const f = finalOpen.find(x => x.id === d.id) || { id: d.id, text: '' }
+        if (d.decision === 'park') { rule(`Final: parked: ${f.id} ${f.text}; ruling: ${d.ruling}`); parked.push(`final ${f.id}: ${f.text}; ruling: ${d.ruling}`) }
+        else { rule(`Final: ${d.ruling}`); surfaced.push(`${f.id}: ${f.text}; ruling: ${d.ruling}`) }
+      }
     }
   }
 }
-
-const dc = await deferralCheck(lastHead, 'Final review')
-if (dc.failed) return result('failed', { stage: dc.failed })
-if (dc.question) { parkSurfaced(); return pause(dc.question, 'deferral check') }
-lastHead = dc.head
-if (dc.fixed) finalFix = `${finalFix}\n\nFixed after the deferral check:\n${dc.fixed}`
+setOpen()
 
 // ---------- Write-up: the PR description, from the design and the run's results only ----------
 phase('Write-up')
@@ -1033,7 +1033,7 @@ ${plan.overview}
 Assumptions:
 ${plan.assumptions.map(x => `- ${x}`).join('\n') || '(none)'}
 
-Follow-ups:
+Deliberate scope cuts:
 ${plan.follow_ups.map(x => `- ${x}`).join('\n') || '(none)'}
 
 ## The Run
@@ -1049,16 +1049,16 @@ ${rulings.join('\n') || '(none)'}
 Parked findings:
 ${parked.join('\n') || '(none)'}
 
-Deferred minor findings:
-${deferred.join('\n') || '(none)'}
+Re-routed findings, with both reasons:
+${rerouted.join('\n') || '(none)'}
 
 Final review: ${final.summary}
-
-Set aside by the final review as outside the plan, after the deferral check (for a human to judge):
-${declined.join('\n') || '(none)'}
 ${finalFix ? `\nFinal fix:\n${finalFix}\n` : ''}
 Surfaced for a human:
 ${surfaced.join('\n') || '(none)'}
+
+Notes on the PR text (where the reviewers found the description or title stale):
+${pr_notes.join('\n') || '(none)'}
 
 Fill in the template, writing for a reviewer's time:
 - Aim for about 300 words. Leave out any section that would be empty; never write "None".
