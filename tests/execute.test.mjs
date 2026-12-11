@@ -750,3 +750,22 @@ test("a user's edit item is applied as asked, with no test-first rule", async ()
   assert.doesNotMatch(p, /write a test that reproduces the failure/); assert.doesNotMatch(p, /Blocked Threads/)
   assert.equal(result.outcome['PR2-1'], 'change')
 })
+
+test('an undisputed held finding is not said to have been checked, and offers no builder case to accept', async () => {
+  const { result } = await run(start, { ...stuck, ...held1('task-1') })
+  assert.equal(result.status, 'paused')
+  const q = result.question
+  assert.doesNotMatch(q.question, /independent check held/); assert.match(q.question, /did not dispute/)
+  assert.doesNotMatch(q.recommendation, /independent check/); assert.ok(!q.options.some(o => /builder's case/.test(o)))
+  assert.match(q.why, /what stopped the fix: ran out of rounds/)
+})
+test('a disputed held finding keeps the arbiter wording and the builder-case option', async () => {
+  const { result } = await run(start, { ...stuck, ...dispute('low', 'remote'), ...verdict(false, 'ARBITER-WHY') })
+  assert.match(result.question.question, /an independent check held them/); assert.ok(result.question.options.some(o => /builder's case/.test(o)))
+})
+test('findings the arbiter re-routed before a pause carry across a re-plan into the write-up', async () => {
+  const args = { ...replanArgs, replan: { ...replanArgs.replan, rerouted: ['round 1 T1-1 (blocked → backlog): x. Builder: B. Arbiter: A.'] } }
+  const { result, prompt } = await run(args, { plan: replanned })
+  assert.match(prompt('write-up'), /before the re-plan: round 1 T1-1 .*Builder: B\. Arbiter: A\./)
+  assert.match(result.rerouted.join('\n'), /before the re-plan: round 1 T1-1/)
+})

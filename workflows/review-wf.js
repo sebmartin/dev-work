@@ -539,7 +539,7 @@ What each is: ${threads.map(t => `${t.id} ${t.comments[0].kind === 'user' ? 'ope
 ## The rules
 
 For every thread above, return one entry (id, action, basis, evidence, reply, severity, likelihood, why_changed):
-- A blocked thread is a failure the review found. It is settled only when the failure case no longer happens at the head and the nearby variants of it no longer happen either: check the code at the head, not the reply, show the case and the variants, and cite the file:line where each is handled. "The change named in a reply is there" is not evidence. When that holds, action resolve, basis fix, with the file:line as evidence. When the case or a variant still fails, action still_wrong, basis fix, and the reply says which and how. A decline never settles a blocked thread: push back once (action push_back, basis decline) with specific evidence; when the reviewer already pushed back in this thread, action needs_person, and the reply says what each side holds.
+- A blocked thread is a failure the review found. It is settled only when the failure case no longer happens at the head and the nearby variants of it no longer happen either: check the code at the head, not the reply, show the case and the variants, and cite the file:line where each is handled. "The change named in a reply is there" is not evidence. When that holds, action resolve, basis fix, with the file:line as evidence. When the case or a variant of that same failure still fails, action still_wrong, basis fix, and the reply says which and how: a variant of the thread's own failure belongs in the thread and is never also a finding. A decline never settles a blocked thread: push back once (action push_back, basis decline) with specific evidence; when the reviewer already pushed back in this thread, action needs_person, and the reply says what each side holds.
 - A raised thread is a concern the review wants answered. It is settled on the author's answer: when develop's or a person's reasoning holds, or the code changed to meet it, action resolve with the reply saying why (evidence may be empty). When the answer doesn't hold, push back once as for a blocked thread, or action still_wrong when the case is still open.
 - A thread the user opened is settled only by the user. Whatever develop or you find, you never resolve it yourself: when the user has said it needs no change, action resolve, basis user; when the user has said to fix it, action still_wrong, basis user, and the reply says what is to be fixed. Otherwise action none, or when develop answered it, a reply saying whether the answer holds, with file:line. A question in it is the user's to close.
 - A reply from user in a reviewer's thread settles it: "leave it" is action resolve, basis user; "fix it" is action still_wrong, basis user. A reply that asks for nothing ("thanks", "agreed") is action none. The user's comment has to come after the reviewer's latest comment.
@@ -552,7 +552,7 @@ For every thread above, return one entry (id, action, basis, evidence, reply, se
 
 ## Findings
 
-While you check a fix, you may find that it doesn't remove the failure elsewhere, or that a nearby variant of the case still fails. Return that in findings: a finding of its own, with lens \`verifier\`, never a reply in the thread. It carries no fix.
+While you check a fix, you may find that the fix caused a different failure elsewhere. Return that in findings: a finding of its own, with lens \`verifier\`, never a reply in the thread. A nearby variant of the thread's own failure that still fails is not a finding: it goes in that thread's still_wrong reply, so one failure has one thread. It carries no fix.
 
 ${FINDING_GUIDE}
 
@@ -582,7 +582,7 @@ const CLOSED_BY_ROUTE = ['backlog', 'drop']
 const applyAnswers = answers => {
   const pending = new Map(toVerify().map(t => [t.id, t]))
   const given = new Map(list(answers).filter(x => isStr(x.id) && pending.has(x.id)).map(x => [x.id, x]))
-  const out = { replies: [], resolve: [], unresolve: [], states: [], needsHuman: [], settled: 0 }
+  const out = { replies: [], resolve: [], unresolve: [], states: [], needsHuman: [], settled: 0, later: [] }
   // A reply's marker carries the four values when the reply moved them.
   const mark = (state, now) => `\n\n${MARK(S.round, now
     ? { reply: state, disposition: now.disposition, ...(now.kind ? { kind: now.kind } : {}), severity: now.severity, likelihood: now.likelihood }
@@ -662,6 +662,15 @@ const applyAnswers = answers => {
     if (action === 'none' && state === 'needs_person') needs(t, `waiting on a person since round ${field(latestReviewerComment(t).mark, 'round')}`)
     // A finding the reply moved to backlog or drop is out of the count.
     if (CLOSED_BY_ROUTE.includes(disposition)) state = 'closed'
+    // A reply that moved a reviewer's finding there this round also takes it off the PR: the thread is resolved (a
+    // person's branch protection may need that), and a backlog one is listed under For later, which develop offers as a todo.
+    if (now && CLOSED_BY_ROUTE.includes(now.disposition)) {
+      if (S.mine && !t.resolved && !out.resolve.includes(t.id)) out.resolve.push(t.id)
+      if (now.disposition === 'backlog') {
+        const first = s ? s.reply.split('\n')[0].trim() : ''
+        out.later.push({ headline: `Re-rated after a reply${first ? `: ${first}` : ''} ([thread](${t.url}))`, location: t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : t.url, severity: now.severity, likelihood: now.likelihood })
+      }
+    }
     // A thread the user opened that develop has answered waits on the user, who alone can settle it.
     else if (opener(t) === 'user' && state === 'open' && developHasLastWord(t)) {
       state = 'waiting_user'
@@ -1100,7 +1109,7 @@ const main = async () => {
   }
   const applied = applyAnswers(answered.threads)
   const routed = toPost(c, fullPass)
-  const { backlog } = routed
+  const backlog = [...routed.backlog, ...applied.later]
 
   const humanIds = new Set(S.humanThreads.map(t => t.id))
   const humanReplies = list(c.human_replies).filter(h => humanIds.has(h.thread) && isStr(h.reply) && h.reply.trim())

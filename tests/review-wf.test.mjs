@@ -892,6 +892,16 @@ test('a reply that moves a finding to backlog counts it as closed', async () => 
   const { result } = await run({ ...laterArgs([t]), robustness: 'prototype' }, { verifier: () => ({ threads: [vt({ action: 'push_back', basis: 'decline', severity: 'low', likelihood: 'plausible', why_changed: 'x' })], findings: [] }) })
   assert.deepEqual(result.open, { blocked: 0, raised: 0 }); assert.equal(result.verdict, 'ready_to_merge')
 })
+test('a reply that moves a finding to backlog resolves its thread and lists it under For later', async () => {
+  const t = thread('T1', rv(1, 'blocked', 'defect', 'high', 'plausible'), [{ author: 'seb', at: 2, mark: dv(1) }])
+  const { result } = await run(laterArgs([t]), { verifier: () => ({ threads: [vt({ action: 'push_back', basis: 'decline', severity: 'low', likelihood: 'plausible', why_changed: 'x' })], findings: [] }) })
+  assert.deepEqual(result.review.resolve, ['T1']); assert.match(result.review.body, /For later \(1\)/)
+})
+test('the verifier keeps a variant of a thread\'s own failure in the thread, not in findings', async () => {
+  const t = thread('T1', rv(1), [{ author: 'seb', at: 2, mark: dv(1) }])
+  const { prompt } = await run(laterArgs([t]))
+  assert.match(prompt('verifier'), /never also a finding/); assert.match(prompt('verifier'), /one failure has one thread/)
+})
 test('the latest marker holding a disposition is the one in force', async () => {
   const t = thread('T1', rv(1), [{ author: 'seb', at: 2, mark: '<!-- dev-work:review round=2 reply=pushback disposition=raised kind=defect severity=high likelihood=remote -->' }])
   const { result } = await run(laterArgs([t]), { verifier: () => ({ threads: [], findings: [] }) })

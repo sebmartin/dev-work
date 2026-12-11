@@ -15,7 +15,7 @@ export const meta = {
 //                A polish item with no start_line is the single line `line`.
 //   round, pr    the round number and the PR's current description
 //   head         for a review round: the branch's commit id before the round
-//   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog,
+//   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog, rerouted,
 //                open_findings, decision, head }. source is 'paused' or 'failed' when the earlier run's
 //                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog
 //                and open_findings are empty); decision is the decision-log text added since the pause, or
@@ -231,6 +231,7 @@ const replanHeadOk = !!RP && /^[0-9a-f]{40}$/.test(RP.head || '')
 if (RP) {
   rule(...(RP.rulings || []).map(x => `Before the re-plan: ${x}`))
   backlog.push(...(RP.backlog || []).map(x => `before the re-plan: ${x}`))
+  rerouted.push(...(RP.rerouted || []).map(x => `before the re-plan: ${x}`))
   openBefore.push(...(RP.open_findings || []).map(x => `before the re-plan: ${x}`))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
@@ -660,7 +661,7 @@ const CASE = obj({ items: arr(obj({ id: str, dispute: bool, severity: oneOf([...
 const ARBITER = obj({ items: arr(obj({ id: str, accept: bool, reason: str })) })
 const READ_ONLY = 'Read the code as needed; change nothing, and do not spawn a subagent.'
 const arbitrate = async ({ open, reports, label, phase, prefix, model = 'sonnet' }) => {
-  const c = await ag(`Blocked findings are still open after ${CAP} rounds of fixes. You are the builder who has just tried to fix them. For each finding, either dispute it or say what stopped the fix. To dispute, set dispute true and give the severity and likelihood you say it has, with the reason: the concrete case, or the fact the reviewer missed. If it is a real blocked failure you could not fix, set dispute false, leave severity and likelihood empty, and say in the reason what stopped you. Answer once for every finding. ${READ_ONLY}
+  const c = await ag(`Blocked findings are still open after ${reports.length} fix round(s). You are the builder who has just tried to fix them. For each finding, either dispute it or say what stopped the fix. To dispute, set dispute true and give the severity and likelihood you say it has, with the reason: the concrete case, or the fact the reviewer missed. If it is a real blocked failure you could not fix, set dispute false, leave severity and likelihood empty, and say in the reason what stopped you. Answer once for every finding. ${READ_ONLY}
 
 ## The Design
 
@@ -707,18 +708,27 @@ ${reports.join('\n\n') || '(none)'}`,
       rerouted.push(`${prefix} ${f.id} (${was} → ${disposition}: ${i.severity}, ${i.likelihood}): ${f.text}. Builder: ${i.reason}. Arbiter: ${v.reason}.`)
       if (disposition === 'backlog') backlog.push(`${prefix} ${f.id}: ${f.text}`)
       else if (disposition === 'drop') dropped.push(`${prefix} ${f.id}: ${f.text} (${i.severity}, ${i.likelihood} at ${LEVEL})`)
-    } else held.push({ ...f, builder, arbiter })
+    } else held.push({ ...f, builder, arbiter, asked: disputed.includes(f) })
   }
   return { held }
 }
-const arbiterQuestion = held => ({
-  question: `These findings are still blocked after the fix rounds, and an independent check held them:\n${held.map(f => `- ${f.id}: ${f.text}`).join('\n')}`,
-  reason: 'expensive to reverse',
-  why: held.map(f => `${f.id}: the builder argued: ${f.builder} The arbiter answered: ${f.arbiter}`).join('\n'),
-  if_guessed: 'a blocked failure ships, or work stops on a finding that may be wrong',
-  options: ['Fix it: say how, and the run re-plans', "Accept the builder's case: the finding is re-routed with both reasons in the pull request", 'Change the design'],
-  recommendation: 'Fix it, because an independent check agreed it is blocked',
-})
+const arbiterQuestion = held => {
+  const asked = held.filter(f => f.asked), unasked = held.filter(f => !f.asked)
+  const lines = x => x.map(f => `- ${f.id}: ${f.text}`).join('\n')
+  const question = (asked.length ? `These findings are still blocked after the fix rounds, and an independent check held them:\n${lines(asked)}` : '')
+    + (asked.length && unasked.length ? '\n\n' : '')
+    + (unasked.length ? `These findings are still blocked and the builder did not dispute them, so no independent check was asked. The builder says what stopped the fix (often that it needs a design change):\n${lines(unasked)}` : '')
+  const options = ['Fix it: say how, and the run re-plans', 'Change the design']
+  if (asked.length) options.splice(1, 0, "Accept the builder's case: the finding is re-routed with both reasons in the pull request")
+  return {
+    question,
+    reason: 'expensive to reverse',
+    why: held.map(f => f.asked ? `${f.id}: the builder argued: ${f.builder} The arbiter answered: ${f.arbiter}` : `${f.id}: what stopped the fix: ${f.builder}`).join('\n'),
+    if_guessed: 'a blocked failure ships, or work stops on a finding that may be wrong',
+    options,
+    recommendation: asked.length ? 'Fix it, because an independent check agreed it is blocked' : 'Fix it, because the builder could not and did not dispute the finding',
+  }
+}
 
 // The run, wrapped so that an agent call that throws (a usage limit, an expired login) still ends with a
 // failed result carrying the state above. The body keeps its indentation to keep the diff readable.
