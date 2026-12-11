@@ -7,7 +7,7 @@ export const SCRIPT = readFileSync(new URL('../workflows/review-wf.js', import.m
   .replace(/^export const meta/m, 'const meta')
 
 // What each agent returns, by label, unless a test overrides it. Later tasks add to these.
-export const empty = { findings: [], refuted: [], covered: [], human_replies: [], note: '' }
+export const empty = { findings: [], polish: [], refuted: [], covered: [], human_replies: [], note: '' }
 export const defaults = {
   scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['correctness', 'quality'], full_pass: false, reason: '' }),
   lens: () => ({ findings: [] }),

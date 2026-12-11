@@ -30,7 +30,7 @@ export const meta = {
 // summary's For later part, drop is only recorded. The disposition is written into the finding's marker.
 //
 // It returns the round ready to post as `review`:
-//   { event: 'COMMENT'|'PENDING', commit: pr.head, body, comments: [{ path, line (0 = file-level), body }],
+//   { event: 'COMMENT'|'PENDING', commit: pr.head, body, comments: [{ path, line (0 = file-level), start_line?, polish?: true, body }],
 //     replies: [{ thread, body }], resolve: [thread id], unresolve: [thread id] }
 // Threads the user starts are findings: always blocked, answered by the verifier in every round and counted towards
 // the verdict; only the user settles one, and once develop has answered it it waits on the user (needs_human).
@@ -131,6 +131,7 @@ const SCOUT = obj({ surfaces: arr(obj({ file: str, tags: arr(oneOf(TAGS)) })), l
 const CONSOLIDATED = obj({
   findings: arr(obj({ sources: arr(str), path: str, line: int, location: str, ...VALUES, headline: str, lenses: arr(str),
     verdict: oneOf(['CONFIRMED', 'PLAUSIBLE']), mechanism: str, failure_scenario: str })),
+  polish: arr(obj({ path: str, start_line: int, line: int, replacement: str, why: str })),
   refuted: arr(obj({ sources: arr(str), evidence: str })),
   covered: arr(obj({ sources: arr(str), thread: str })),
   human_replies: arr(obj({ thread: str, reply: str })),
@@ -395,6 +396,7 @@ const consolidatorPrompt = (surfaces, { fullPass }) => {
     `Verify every finding against the code, never on the source's word. Re-read the cited lines; if a source says a function returns X, open that function. Read-only inspection (grep, git blame, git log -L) is fine. Give each finding a verdict: CONFIRMED when you can name the triggering input or state and the wrong result, and quote the line; PLAUSIBLE when the mechanism is real but the trigger depends on runtime, config or timing you can't pin down from the repository. Refute a finding only when the code proves it wrong (factually wrong, provably impossible, or already guarded in this change): leave it out of \`findings\` and put its source ids in \`refuted\` with the file:line that proves it. Never refute a real but uncertain finding for being speculative; keep it as PLAUSIBLE.`,
     `Dedupe against the existing comment threads${laterRound() && fullPass ? ": every thread above, this review's own earlier findings included, open or resolved. This is a full review run again, so it will find much of what earlier rounds already posted" : ''}. When a thread already raises the same root issue, leave the finding out of \`findings\` and put its source ids in \`covered\` with that thread's id (the thread's \`id\`, as the list above gives it). Never post what a person or an earlier round already raised.`,
     ...(fullPass ? [`Completeness check. Compare the scout's flagged surfaces with what came back. When a flagged surface came back suspiciously thin (a persistence surface with no data-integrity finding, an auth or untrusted_input surface with no security finding), review that surface yourself through the missing lens, and add what you find with \`sources\` empty.`] : []),
+    `Polish. Some of what you see is a small improvement to the text as it stands rather than a failure. Test each one: does the text as it stands lead a reader, person or agent, to act wrongly? (For text an agent reads, ask it of a literal reading.) Yes is a finding: put it in \`findings\`. No is polish: put it in \`polish\`, never in \`findings\`. A polish item is an exact edit on lines in the PR's diff: one range in one file (\`path\`, \`start_line\`, \`line\`, the whole range's lines replaced by \`replacement\`, with no kind, severity or likelihood), and \`why\` is one short sentence saying what the edit improves. For a single line, set start_line equal to line. Add no polish for the sake of having some; usually there is none.`,
     `Settle each finding's kind, severity and likelihood, as the findings section above defines them. A source's values are a first guess: set the ones the evidence supports. When you merge sources that disagree, judge the values afresh from the merged finding.`,
     'Order the findings by severity, high first.',
   ]
@@ -482,8 +484,8 @@ const priorState = t => {
 }
 // The threads the verifier answers and the verdict counts: the reviewer's own and the ones the user started.
 // A thread the user started and one of the user's logins resolved is closed: it is neither checked nor counted, and
-// neither is a reviewer thread whose disposition is backlog or drop.
-const findingThreads = () => [...S.reviewerThreads.filter(t => t.disposition !== 'backlog' && t.disposition !== 'drop'), ...S.userThreads.filter(t => !t.userClosed)]
+// neither is a reviewer thread whose disposition is backlog, drop or polish.
+const findingThreads = () => [...S.reviewerThreads.filter(t => !['backlog', 'drop', 'polish'].includes(t.disposition)), ...S.userThreads.filter(t => !t.userClosed)]
 // Finding threads to check this round: any with a comment after the reviewer's latest one (so a reply after a
 // settled or parked thread is read), then unresolved ones not settled or parked, and resolved ones (by anyone) with no
 // settled reply from the reviewer.
@@ -569,6 +571,13 @@ const applyAnswers = answers => {
     const likelihood = LIKELIHOOD_VALUES.includes(v.likelihood) ? v.likelihood : t.likelihood
     if (!severity || !likelihood || (severity === t.severity && likelihood === t.likelihood)) return null
     return { disposition: route(severity, likelihood, args.robustness), kind: t.kind, severity, likelihood }
+  }
+  // A polish thread is never counted or verified; develop's reply (read from its marker) settles it, unless
+  // someone commented after that reply.
+  if (S.mine) {
+    for (const t of S.reviewerThreads) {
+      if (t.disposition === 'polish' && !t.resolved && t.comments.length > 1 && t.comments[t.comments.length - 1].kind === 'develop') out.resolve.push(t.id)
+    }
   }
   const needs = (t, why) => out.needsHuman.push({ thread: t.id, url: t.url, why })
   for (const t of findingThreads()) {
@@ -814,6 +823,15 @@ const toPost = c => {
   return { posted, backlog, dropped }
 }
 
+// Polish becomes a suggestion block on its range. Entries on a file outside the PR or with a range that isn't
+// 1 <= start_line <= line are dropped. The fence is one backtick longer than any run in the replacement, three at least.
+const polishComments = c => list(c.polish).filter(p => p && args.pr.files.includes(p.path) && Number.isInteger(p.start_line) && Number.isInteger(p.line)
+  && p.start_line >= 1 && p.start_line <= p.line && isStr(p.replacement) && isStr(p.why) && p.why.trim()).map(p => {
+  const fence = '`'.repeat(Math.max(3, Math.max(0, ...(p.replacement.match(/`+/g) || []).map(m => m.length)) + 1))
+  return { path: p.path, ...(p.start_line < p.line ? { start_line: p.start_line } : {}), line: p.line, polish: true,
+    body: `${EMOJI.polish} **${WORD.polish}**: ${p.why.trim()}\n\n${fence}suggestion\n${p.replacement}\n${fence}\n\n${MARK(S.round, { disposition: 'polish' })}` }
+})
+
 const cap = v => { const s = String(v); return s.charAt(0).toUpperCase() + s.slice(1) }
 const render = (f, round) => {
   const d = f.disposition
@@ -1003,7 +1021,7 @@ const main = async () => {
       settled: applied.settled,
       found: posted.reduce((n, f) => ({ ...n, [f.disposition]: (n[f.disposition] || 0) + 1 }), {}),
       links: { blocked: openUrls('blocked'), raised: openUrls('raised') } }),
-    comments: posted.map(f => ({ path: f.path, line: f.line, body: render(f, S.round) })),
+    comments: [...posted.map(f => ({ path: f.path, line: f.line, body: render(f, S.round) })), ...polishComments(c)],
     replies: [...applied.replies, ...replies],
     resolve: applied.resolve,
     unresolve: applied.unresolve,

@@ -58,7 +58,7 @@ Read every comment in `review` (bodies, replies, summary) for anything private: 
 When `review` is not null, post it through GraphQL:
 
 1. `addPullRequestReview(pullRequestId, commitOID: review.commit)` makes a pending review. Keep its `pullRequestReview.id`.
-2. Each comment goes in with `addPullRequestReviewThread` (`pullRequestReviewId` set to the id from step 1, `path`, `line`, `side: RIGHT`; `subjectType: FILE` when `line` is 0). A comment GitHub rejects for its line is retried file-level on the same path.
+2. Each comment goes in with `addPullRequestReviewThread` (`pullRequestReviewId` set to the id from step 1, `path`, `line`, `side: RIGHT`; `subjectType: FILE` when `line` is 0). A comment with `start_line` adds `startLine` (its value) and `startSide: RIGHT`. A comment GitHub rejects for its line is retried file-level on the same path, except one with `polish: true`: that one is dropped, never retried file-level.
 3. Each reply goes in with `addPullRequestReviewThreadReply` on its thread, with `pullRequestReviewId` set to the id from step 1. Never leave `pullRequestReviewId` out of either call: without it the comment is posted on its own, outside the pending review.
 4. On `event: COMMENT`: `submitPullRequestReview(event: COMMENT, body)`, then `resolveReviewThread` for each of `resolve` and `unresolveReviewThread` for each of `unresolve`.
 5. On `event: PENDING`: `updatePullRequestReview(body)` and leave it pending for the user to read and submit.

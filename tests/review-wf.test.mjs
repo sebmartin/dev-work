@@ -883,3 +883,32 @@ test('findings posted in the round are counted as new beside the linked threads'
   const { result } = await run(laterArgs([t]), { 'fix-review': () => ({ findings: [rawF()] }), consolidator: () => ({ ...empty, findings: [f({ sources: ['fix-review-1'] })] }) })
   assert.match(result.review.body, /2 🛑 waiting on fixes \(\[thread\]\(https:\/\/github\.com\/o\/r\/pull\/7#T1\) and 1 new in this round\)/)
 })
+
+const pol = over => ({ path: 'a.js', start_line: 3, line: 4, replacement: 'x\ny', why: 'The name reads as a count.', ...over })
+test('polish is posted as a suggestion on its range, uncounted, with a polish-only marker', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol()] }) })
+  const c = result.review.comments[0]
+  assert.deepEqual([c.path, c.start_line, c.line, c.polish], ['a.js', 3, 4, true])
+  assert.equal(c.body, '💅 **Polish**: The name reads as a count.\n\n```suggestion\nx\ny\n```\n\n<!-- dev-work:review round=1 disposition=polish -->')
+  assert.equal(result.verdict, 'ready_to_merge'); assert.deepEqual(result.open, { blocked: 0, raised: 0 })
+})
+test('a polish suggestion is fenced past its backticks and dropped when it cannot be posted', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: 'a ```` b' }), pol({ path: 'elsewhere.js' }), pol({ start_line: 9, line: 4 })] }) })
+  assert.equal(result.review.comments.length, 1); assert.match(result.review.comments[0].body, /^`{5}suggestion\n/m)
+})
+test('a single-line polish range omits start_line', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ start_line: 4 })] }) })
+  assert.equal('start_line' in result.review.comments[0], false)
+})
+test('a polish thread is never counted or verified, and is resolved once develop has replied', async () => {
+  const t = thread('P1', '<!-- dev-work:review round=1 disposition=polish -->', [{ author: 'seb', at: 2, mark: dv(1) }])
+  const { calls, result } = await run({ ...pr1, since: sha('a'), rounds: [review(1, { full: true })], threads: [t] }, {})
+  assert.equal(calls.some(c => c.label === 'verifier'), false)
+  assert.deepEqual(result.open, { blocked: 0, raised: 0 })
+  assert.deepEqual(result.review.resolve, ['P1'])
+})
+test('a person commenting after develop on a polish thread keeps it open', async () => {
+  const t = thread('P1', '<!-- dev-work:review round=1 disposition=polish -->', [{ author: 'seb', at: 2, mark: dv(1) }, { author: 'seb', at: 3, mark: '' }])
+  const { result } = await run({ ...pr1, since: sha('a'), rounds: [review(1, { full: true })], threads: [t] }, {})
+  assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.open, { blocked: 0, raised: 0 })
+})
