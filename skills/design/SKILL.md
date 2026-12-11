@@ -44,6 +44,7 @@ Be clear and concise. Lead with what matters. When you report what you found, gi
 - prior art: what they've seen elsewhere, loved or hated
 - current state: what exists now, what they've tried
 - the details they care about
+- for each rule in the design that judges something (a check, a detector, a validator, a skip list): an input the rule wrongly passes, an input it wrongly fails, and whether two rules together can defeat an anti-goal. Push back when a rule gets one of these wrong, and don't accept a rule because the user likes it.
 
 **Make every question specific** to their project and what they've told you. Build each question on their last answer or on something you found, so it helps them think through a consequence or a case they may have missed. When the reason isn't already plain, say what you're hoping to learn or what the answer would change. A proposal they can correct, plus your reason for it, often beats a question.
 
@@ -52,6 +53,13 @@ Be clear and concise. Lead with what matters. When you report what you found, gi
 **Lay out the approaches.** Once you understand what they want, put the ways of building it in a message of its own. Come up with several real alternatives and drop the weak ones, including any that work against why they want it and any the existing work rules out. Sketch the two or three that remain concretely enough to picture, with what each trades off. Recommend one and say why, then ask which way they want to go; if they've handed you the how, say you'll go with your pick. When there's genuinely one sensible way, say so and explain why the others don't fit.
 
 **Show, don't tell.** Whenever seeing would help more than reading, sketch it in text: a few lines of what they'd see.
+
+**Robustness level.** Before the design is written, propose one of three levels from what you can see: who uses the software, whether it's a prototype, and what tests the repository already has. Give your reason, and ask the user to confirm it. The levels differ in what gets built:
+- **prototype:** tests the main path and fails loudly on anything else, with no defence against hand edits or unusual input.
+- **personal:** also handles the failures the user will actually hit, such as a re-run, a missing mount or a typo in a config file.
+- **production:** what dev-work builds today.
+
+Anti-goals that protect secrets and data hold at every level. Until the user confirms the level, it stays on the Still open line.
 
 ## Play it back, with what's still open
 
@@ -67,7 +75,7 @@ If the user says to write it up while items are still open, list them once and a
 
 ## The written design
 
-Write a plain document a talented builder could plan from without going back to the user, or to the thread. It holds:
+Write a plain document a talented builder could plan from without going back to the user, or to the thread. Directly under its title, on a line of its own at column 0, with no list marker, bold or backticks, put the confirmed robustness level: `Robustness: prototype`, `Robustness: personal` or `Robustness: production`. Write the word `personal`, never `personal tool`. Mention the level nowhere else in the design. It holds:
 - intent and the why
 - goals, non-goals, anti-goals
 - constraints
