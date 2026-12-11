@@ -804,10 +804,12 @@ const anchor = f => {
 
 // Routing. Code sets each finding's disposition once, from its severity, its likelihood and the design's robustness
 // level: blocked and raised are posted, backlog goes in the summary's For later part, drop is only recorded. A raw
-// finding the consolidator left out (every raw finding, in a round with no consolidator) is routed the same way from
-// its source's own values, and posted as PLAUSIBLE, unless it was refuted with file:line evidence or is covered by a
-// thread that exists. Unknown ids are ignored.
-const toPost = c => {
+// finding the consolidator left out is routed the same way from its source's own values, and posted as PLAUSIBLE when
+// it routes to blocked or raised, unless it was refuted with file:line evidence or is covered by a thread that exists.
+// When a consolidator ran, a left-out raw finding that routes lower is not listed: the consolidator may have made it
+// polish, which names no sources. In a round with no consolidator every raw finding is routed and placed like a
+// consolidated one. Unknown ids are ignored.
+const toPost = (c, consolidated) => {
   const byId = new Map(raw.map(r => [r.id, r]))
   const threadIds = new Set([...S.reviewerThreads, ...S.userThreads, ...S.humanThreads].map(t => t.id))
   const ids = e => (Array.isArray(e.sources) ? e.sources : []).filter(id => byId.has(id))
@@ -828,8 +830,9 @@ const toPost = c => {
   const covered = new Set(list(c.covered).filter(e => threadIds.has(e.thread)).flatMap(ids))
   for (const r of raw) {
     if (named.has(r.id) || refuted.has(r.id) || covered.has(r.id)) continue
-    place(routed({ sources: [r.id], path: r.file, line: r.line, location: `${r.file}:${r.line}`, kind: r.kind, severity: r.severity,
-      likelihood: r.likelihood, headline: r.headline, lenses: [r.source], verdict: 'PLAUSIBLE', mechanism: r.mechanism, failure_scenario: r.failure_scenario }))
+    const f = routed({ sources: [r.id], path: r.file, line: r.line, location: `${r.file}:${r.line}`, kind: r.kind, severity: r.severity,
+      likelihood: r.likelihood, headline: r.headline, lenses: [r.source], verdict: 'PLAUSIBLE', mechanism: r.mechanism, failure_scenario: r.failure_scenario })
+    if (!consolidated || shown(f)) place(f)
   }
   return { posted, backlog, dropped }
 }
@@ -1039,7 +1042,7 @@ const main = async () => {
     c = must(await ag(consolidatorPrompt(surfaces), { label: 'consolidator', phase: 'Consolidate', ...tier('opus'), schema: CONSOLIDATED }), 'consolidator')
   }
   const applied = applyAnswers(answered.threads)
-  const { posted, backlog, dropped } = toPost(c)
+  const { posted, backlog, dropped } = toPost(c, fullPass)
 
   const states = [...applied.states, ...posted.map(f => ({ disposition: f.disposition, state: 'open', by: 'review' }))]
   const capped = !!limit

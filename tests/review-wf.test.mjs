@@ -940,6 +940,14 @@ test('polish is posted as a suggestion on its range, uncounted, with a polish-on
   assert.equal(c.body, '💅 **Polish**: The name reads as a count.\n\n```suggestion\nx\ny\n```\n\n<!-- dev-work:review round=1 disposition=polish -->')
   assert.equal(result.verdict, 'ready_to_merge'); assert.deepEqual(result.open, { blocked: 0, raised: 0 })
 })
+test('a raw finding the consolidator turned into polish is not also listed for later', async () => {
+  const { result } = await run({ ...pr1, robustness: 'personal' }, {
+    'lens-correctness': () => ({ findings: [rawF({ severity: 'low', likelihood: 'plausible', headline: 'TWICE' })] }),
+    consolidator: () => ({ ...empty, polish: [pol()] }),
+  })
+  assert.equal(result.review.comments.length, 1); assert.equal(result.review.comments[0].polish, true)
+  assert.doesNotMatch(result.review.body, /For later|TWICE/)
+})
 test('a polish suggestion is fenced past its backticks and dropped when it cannot be posted', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: 'a ```` b' }), pol({ path: 'elsewhere.js' }), pol({ start_line: 9, line: 4 })] }) })
   assert.equal(result.review.comments.length, 1); assert.match(result.review.comments[0].body, /^`{5}suggestion\n/m)
