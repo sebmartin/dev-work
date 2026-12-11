@@ -5,7 +5,8 @@
 #   gh api graphql (reviewThreads)      threads.json, an array of pages, each a full GraphQL response
 #   gh api graphql (reviews()           reviews.json, likewise
 #   gh api repos/*/pulls/*/files        files.json, an array of pages, each an array
-#   gh api repos/*/issues/*/comments    comments.json, likewise
+#   gh api repos/*/issues/*/comments    comments.json, likewise (with or without a ?since= query string)
+#   gh api repos/*/pulls/*/comments     pull-comments.json, likewise (the review comments)
 # With --paginate every page is served in turn and the --jq program runs on each; without it, only the first.
 # Each call's arguments are appended to $FAKE_GH_DIR/calls.log, one line per call. With $FAKE_GH_FAIL set it fails.
 set -euo pipefail
@@ -46,7 +47,8 @@ case "${pos[0]:-} ${pos[1]:-}" in
   'api repos/'*)
     case ${pos[1]} in
       repos/*/pulls/*/files) file=files.json ;;
-      repos/*/issues/*/comments) file=comments.json ;;
+      repos/*/issues/*/comments*) file=comments.json ;;
+      repos/*/pulls/*/comments*) file=pull-comments.json ;;
       *) echo "fake gh: no fixture for ${pos[1]}" >&2; exit 2 ;;
     esac ;;
   *) echo "fake gh: unknown command: ${pos[*]}" >&2; exit 2 ;;

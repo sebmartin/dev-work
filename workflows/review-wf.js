@@ -21,6 +21,8 @@ export const meta = {
 //   reviewer: the login the review runs as (the active gh account); the reviewer marker counts only from it or the logins
 //   codex:    { available: bool, reason: string }
 //   robustness: 'prototype'|'personal'|'production', the design's level (production with no design or no level line)
+//   late:     { at: ISO, command: string }. at is when the snapshot started reading; command runs
+//             scripts/pr-late-comments.sh for the comments made since, which the last step of the round fetches.
 // `mark` is the dev-work marker found in a body (`<!-- dev-work:... -->`), or null. Every decision here is made from
 // this metadata and from the marker's fields: disposition=, kind=, severity= and likelihood= on a finding, reply= on a
 // reviewer reply, round= and full=. Launched without these it fails at once, before any agent runs.
@@ -40,6 +42,9 @@ export const meta = {
 // 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open ({ blocked, raised }), needs_human, codex,
 // output_tokens, record ({ dropped: [{ headline, location, reason }], tracer }), report (fixed lines the skill prints
 // as they are) and, when reviewed, waiting ({ review: { blocked, raised }, user }).
+// The last step fetches the comments made since the snapshot and lets one agent apply them (drop a finding they make moot,
+// fold a reply into the reviewer's answer); code recomputes the verdict, and the summary's checked= records when the
+// check ran, so the next round reads comments by time. result.late is { checked, comments, error }.
 //
 // Credits: the lens, scout and consolidator prompts are adapted from the deep-review plugin. The Codex prompt and
 // output schema are adapted from OpenAI's Codex plugin for Claude Code (adversarial-review.md and
@@ -127,6 +132,8 @@ const FINDING = obj({ file: str, line: int, headline: str, ...VALUES, lens: str,
 const FINDINGS = obj({ findings: arr(FINDING) })
 const CODEX_SCHEMA = FINDINGS // written into the runner's prompt as JSON text for --output-schema
 const CODEX_RUN = obj({ exit_code: int, output: str, stderr: str })
+// The late agent's answer: ids of prepared findings (N1, N2, ...) a late comment makes moot, and replies by thread id.
+const LATE = obj({ drop: arr(str), replies: arr(obj({ thread: str, body: str })) })
 const SCOUT = obj({ surfaces: arr(obj({ file: str, tags: arr(oneOf(TAGS)) })), lenses: arr(oneOf(LENSES)) })
 const CONSOLIDATED = obj({
   findings: arr(obj({ sources: arr(str), path: str, line: int, location: str, ...VALUES, headline: str, lenses: arr(str),
@@ -172,6 +179,8 @@ const reportOf = (r, ctx = {}) => {
   if (ctx.limitReason) needs.push(`a full review over the limit (${ctx.limitReason})`)
   if (needs.length) lines.push(`- Needs you: ${needs.join(', ')}`)
   if (r.auto_rounds_left === 0) lines.push('- Automatic rounds: none left, later rounds wait for you')
+  if (r.late && r.late.error) lines.push(`- Late comments: not checked (${r.late.error})`)
+  else if (r.late && r.late.comments > 0) lines.push(`- Late comments: ${plural(r.late.comments, 'comment', 'comments')} read before posting`)
   if (r.full_pass && !r.codex.ran) lines.push(`- Codex: not run (${r.codex.reason})`)
   if (args && args.paths && args.paths.design === '') lines.push('- Design: none, reviewed against the description only')
   return lines.join('\n')
@@ -180,7 +189,7 @@ const reportOf = (r, ctx = {}) => {
 const result = (status, extra = {}, ctx = {}) => {
   const r = {
     status, round: S ? S.round : null, full_pass: false, auto_rounds_left: null, open: { blocked: 0, raised: 0 }, needs_human: [],
-    codex: { ran: false, reason: null }, review: null, skipped: null, record: { dropped: [], tracer: '' },
+    codex: { ran: false, reason: null }, late: null, review: null, skipped: null, record: { dropped: [], tracer: '' },
     output_tokens: typeof budget === 'object' && budget ? budget.spent() : 0, ...extra,
   }
   return { ...r, report: reportOf(r, ctx) }
@@ -194,6 +203,8 @@ const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const strOrNull = v => isStr(v) || v === null
 const sha = v => isStr(v) && SHA40.test(v)
 const login = v => isStr(v) && v !== ''
+const ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/
+const isoTime = v => isStr(v) && ISO_RE.test(v) && !Number.isNaN(Date.parse(v))
 const inputsOk = a => {
   try {
     const { pr: p, paths, codex } = a
@@ -209,6 +220,7 @@ const inputsOk = a => {
       && Array.isArray(a.logins) && a.logins.length > 0 && a.logins.every(login) && login(a.reviewer)
       && isObj(codex) && typeof codex.available === 'boolean' && isStr(codex.reason)
       && ROBUSTNESS_LEVELS.includes(a.robustness)
+      && isObj(a.late) && isoTime(a.late.at) && isStr(a.late.command) && a.late.command !== ''
   } catch { return false }
 }
 // The value of `name=<value>` in a dev-work marker, or null.
@@ -490,12 +502,17 @@ const priorState = t => {
 // A thread the user started and one of the user's logins resolved is closed: it is neither checked nor counted, and
 // neither is a reviewer thread whose disposition is backlog, drop or polish.
 const findingThreads = () => [...S.reviewerThreads.filter(t => !['backlog', 'drop', 'polish'].includes(t.disposition)), ...S.userThreads.filter(t => !t.userClosed)]
+// A comment made after the last round's check, or whose time can't be read: a comment is never skipped.
+const afterLook = c => { const at = Date.parse(c.created_at); return Number.isNaN(at) || at > S.lastLooked }
 // Finding threads to check this round: any with a comment after the reviewer's latest one (so a reply after a
-// settled or parked thread is read), then unresolved ones not settled or parked, and resolved ones (by anyone) with no
+// settled or parked thread is read) or after the last check, then unresolved ones not settled or parked, and resolved ones (by anyone) with no
 // settled reply from the reviewer.
 const toVerify = () => findingThreads().filter(t => {
   const r = latestReply(t)
   if (repliedAfterReviewer(t) && (!parkedReply(r) || personAfterReviewer(t))) return true
+  // Any comment from someone but the reviewer after the last look is read, by time and not by position.
+  // On a settled or parked thread, develop's own reply asks for nothing.
+  if (S.last && t.comments.some(c => c.kind !== 'reviewer' && (!parkedReply(r) || c.kind !== 'develop') && afterLook(c))) return true
   if (r === 'settled') return false
   if (!t.resolved && r === 'needs_person') return false
   return t.resolved ? true : priorState(t) !== 'closed'
@@ -866,7 +883,9 @@ const statusLike = s => /Another round is needed|Found nothing left to address|a
 
 // The review's body. Its status is written here, never by an agent.
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
-const summaryMark = ({ round, fullPass, verdict, left }) => `<!-- dev-work:review round=${round} full=${fullPass} verdict=${verdict} auto_rounds_left=${left} -->`
+// checked is when the round's last comment check began (or the snapshot's time when that check did not run); the next
+// round reads comments by time from it.
+const summaryMark = ({ round, fullPass, verdict, left, checked }) => `<!-- dev-work:review round=${round} full=${fullPass} verdict=${verdict} auto_rounds_left=${left} checked=${checked} -->`
 // fixable: blocked threads waiting on a fix (parked ones are listed as waiting on a person); raisedOpen: raised threads
 // still open; backlog: this round's findings routed for later, listed and never counted.
 // What a count stands on: the open threads behind it, then how many of it are new in this round.
@@ -875,7 +894,7 @@ const behind = (links, fresh) => {
   if (fresh > 0 && parts.length) parts[parts.length - 1] += ` and ${fresh} new in this round`
   return parts.length ? ` (${parts.join(', ')})` : ''
 }
-const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting, backlog, note, limit, reason, rounds, left, settled = 0, found = {}, links = {} }) => {
+const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting, backlog, note, limit, reason, rounds, left, settled = 0, found = {}, links = {}, lateUrls = [], checked }) => {
   const parts = [fullPass ? `**Round ${round}: full review.**` : `**Round ${round}: review of the changes since round ${since}.**`]
   // A recap of what this round did, from its counts.
   const kinds = ['blocked', 'raised'].filter(k => found[k] > 0).map(k => `${found[k]} ${EMOJI[k]}`)
@@ -893,6 +912,7 @@ const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting
     parts.push(`Found nothing left to address. Recommend merging.${raisedOpen > 0 ? ` ${plural(raisedOpen, `${EMOJI.raised} is`, `${EMOJI.raised} are`)} still open${behind(links.raised || [], found.raised || 0)}.` : ''}`)
   }
   if (limit) parts.push(limit)
+  if (lateUrls.length) parts.push(`Late comments: ${lateUrls.join(', ')}.`)
   if (left === 0) parts.push(rounds === ROUND_LIMIT ? `Round ${ROUND_LIMIT} of ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.` : `Round ${rounds}; the limit is ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.`)
   if (backlog.length) {
     const lines = backlog.map(f => `- ${f.headline} · \`${f.location}\` (${cap(f.severity)}, ${f.likelihood})`).join('\n')
@@ -900,7 +920,7 @@ const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting
   }
   const extra = norm(note).trim()
   if (verdict === 'needs_work' && extra && !statusLike(extra)) parts.push(extra)
-  parts.push('---', FOOTER, summaryMark({ round, fullPass, verdict, left }))
+  parts.push('---', FOOTER, summaryMark({ round, fullPass, verdict, left, checked }))
   return parts.join('\n\n')
 }
 
@@ -922,6 +942,32 @@ const verdictOf = (states, { capped }) => {
   return 'ready_to_merge'
 }
 
+// ---- The late check ----
+
+const lateCheckPrompt = () => `Run this command with bash, from the current directory, exactly as given. Do nothing else: don't retry it, fix it or explain it.
+
+${args.late.command}
+
+Return exit_code (its exit status), output (what it printed on stdout, verbatim) and stderr (what it printed on stderr, verbatim).`
+
+// The late agent sees the round as prepared, so it can drop a finding a late comment makes moot and fold a late reply
+// into the reviewer's answer. Findings are N1, N2... in posting order; replies are listed by thread id.
+const latePrompt = ({ posted, replies, ids }) => `${GOAL}
+
+The review round below is ready to post. While it ran, people commented on the pull request. Their comments are in \`.dev-work/late.json\` as \`{ "review_comments": [...], "conversation": [...] }\`: read the ones whose id is listed here. The comments: review comments ${ids.review.join(', ') || 'none'}; conversation comments ${ids.issue.join(', ') || 'none'}.
+
+## Findings about to be posted
+${posted.length ? posted.map((f, i) => `- N${i + 1}: ${f.headline} (${f.location})`).join('\n') : 'none'}
+
+## Replies about to be posted, by thread id
+${replies.length ? replies.map(({ thread, body }) => `- ${thread}: ${body.replace(/\s*<!-- dev-work:review [^>]*-->\s*$/, '')}`).join('\n') : 'none'}
+
+Do two things and nothing else.
+- drop: the ids (N1, ...) of findings a late comment makes moot, for example because the author or a person has already answered or fixed what it raises, or has said it is intended. Leave a finding in when you are not sure.
+- replies: where a late comment replies in a thread, or adds to what a reply above says, give that thread's id and the full text of the reply the reviewer should post, folding what the comment says into the reviewer's answer. For a thread with a reply above, give the whole reply again with your change, keeping its opening label. Reply only in a thread that a late comment is in.
+
+Don't add findings, don't judge the code again and don't change anything else. Return empty lists when nothing is needed.`
+
 const main = async () => {
   if (!inputsOk(args)) return result('failed', { stage: 'inputs', error: 'review-wf is started by /dev-work:review, which reads the pull request and passes it in. Run /dev-work:review <PR> instead.' })
   const { pr, logins, threads } = args
@@ -937,7 +983,7 @@ const main = async () => {
     .filter(r => r.submitted_at && !Number.isNaN(Date.parse(r.submitted_at)) && byReviewer(r.author) && REVIEW_RE.test(r.mark || ''))
     .map(r => ({ round: Number(r.mark.match(REVIEW_RE)[1]), commit: r.commit, at: Date.parse(r.submitted_at),
       created: Date.parse(r.created_at) <= Date.parse(r.submitted_at) ? Date.parse(r.created_at) : Date.parse(r.submitted_at),
-      full: FULL_MARK_RE.test(r.mark) }))
+      full: FULL_MARK_RE.test(r.mark), mark: r.mark }))
     .sort((x, y) => x.at - y.at)
   const last = rounds.length ? rounds[rounds.length - 1] : null
 
@@ -963,7 +1009,10 @@ const main = async () => {
   }
 
   // A later round with no since: the last reviewed commit is gone from the branch, so there is nothing narrower to review.
-  S = { mine: logins.includes(pr.author), rounds, last, round: last ? last.round + 1 : 1, fullPasses: rounds.filter(r => r.full).length, fullPass: false, forced: !!last && args.since === null, reviewerThreads, userThreads, humanThreads }
+  // The last round's checked= time (when its final comment check ran), else when it was written.
+  const checkedAt = last ? Date.parse(field(last.mark, 'checked')) : NaN
+  const lastLooked = last ? (Number.isNaN(checkedAt) ? last.created : checkedAt) : 0
+  S = { mine: logins.includes(pr.author), rounds, last, lastLooked, round: last ? last.round + 1 : 1, fullPasses: rounds.filter(r => r.full).length, fullPass: false, forced: !!last && args.since === null, reviewerThreads, userThreads, humanThreads }
 
   // A run that posts nothing reports where the existing threads stand, as the last round left them.
   const standing = () => {
@@ -973,10 +1022,7 @@ const main = async () => {
   // Nothing new: the head is the last round's commit (since) and no thread has a new comment since that round, from
   // anyone but the reviewer. A comment whose time can't be read counts as new, so a comment is never skipped. With no
   // since there is nothing to compare the head with, so the round runs.
-  const newReply = S.last && [...findingThreads(), ...S.humanThreads].some(t => t.comments.some(c => {
-    const at = Date.parse(c.created_at)
-    return c.kind !== 'reviewer' && (Number.isNaN(at) || at > S.last.created)
-  }))
+  const newReply = S.last && [...findingThreads(), ...S.humanThreads].some(t => t.comments.some(c => c.kind !== 'reviewer' && afterLook(c)))
   if (S.last && args.since !== null && pr.head === args.since && !newReply) {
     return result('no_change', { ...standing(), skipped: `nothing new since round ${S.last.round}: no new commit and no new comment in any thread; nothing was posted` })
   }
@@ -1042,18 +1088,71 @@ const main = async () => {
     c = must(await ag(consolidatorPrompt(surfaces), { label: 'consolidator', phase: 'Consolidate', ...tier('opus'), schema: CONSOLIDATED }), 'consolidator')
   }
   const applied = applyAnswers(answered.threads)
-  const { posted, backlog, dropped } = toPost(c, fullPass)
+  const routed = toPost(c, fullPass)
+  const { backlog } = routed
 
-  const states = [...applied.states, ...posted.map(f => ({ disposition: f.disposition, state: 'open', by: 'review' }))]
+  const humanIds = new Set(S.humanThreads.map(t => t.id))
+  const humanReplies = list(c.human_replies).filter(h => humanIds.has(h.thread) && isStr(h.reply) && h.reply.trim())
+    .map(h => ({ thread: h.thread, body: `${h.reply.trim()}\n\n${MARK(S.round)}` }))
+
+  // The last step: comments made since the snapshot began reading. A check that fails leaves the snapshot's time as
+  // the checked time, so the next round reads those comments, and the round still posts.
+  const known = new Set(threads.map(t => t.id))
+  const inSnapshot = x => threads.some(t => t.comments.some(k => k.author === x.author && Date.parse(k.created_at) === Date.parse(x.created_at)))
+  const lateCommentOk = x => isObj(x) && (x.kind === 'review' || x.kind === 'issue') && Number.isInteger(x.id) && (x.in_reply_to === null || Number.isInteger(x.in_reply_to))
+    && strOrNull(x.author) && isoTime(x.created_at) && isStr(x.url) && strOrNull(x.mark)
+  const readLate = r => {
+    if (!isObj(r)) return { error: 'the check returned nothing' }
+    if (r.exit_code !== 0) return { error: `exit status ${r.exit_code}: ${norm(r.stderr).split('\n').map(l => l.trim()).filter(Boolean).pop() || 'no error output'}` }
+    let out
+    try { out = JSON.parse(r.output) } catch { return { error: 'its output is not JSON' } }
+    if (!isObj(out) || !isoTime(out.checked_at) || !Array.isArray(out.comments) || !out.comments.every(lateCommentOk)) return { error: 'its output does not match what was expected' }
+    return out
+  }
+  const lateStep = async () => {
+    let r = null
+    try { r = await ag(lateCheckPrompt(), { label: 'late-check', phase: 'Review', model: 'haiku', effort: 'low', schema: CODEX_RUN }) } catch { r = null }
+    const got = readLate(r)
+    const base = { posted: routed.posted, replies: [...applied.replies, ...humanReplies], dropped: routed.dropped, states: [], urls: [], checked: args.late.at, late: { checked: args.late.at, comments: 0, error: null } }
+    if (got.error) return { ...base, late: { ...base.late, error: got.error } }
+    // A comment by the reviewer's own round, or one the snapshot already read, is not new.
+    const fresh = got.comments.filter(x => !(isStr(x.mark) && REVIEW_RE.test(x.mark) && byReviewer(x.author)) && !inSnapshot(x))
+    const ok = { ...base, checked: got.checked_at, late: { checked: got.checked_at, comments: fresh.length, error: null }, urls: fresh.map(x => x.url) }
+    // A review comment that starts a thread, from the user, with no dev-work marker, is a thread of the user's own.
+    ok.states = fresh.filter(x => x.kind === 'review' && x.in_reply_to === null && logins.includes(x.author) && !(isStr(x.mark) && /dev-work:/.test(x.mark)))
+      .map(x => ({ disposition: 'blocked', state: 'open', by: 'user', url: x.url }))
+    if (!fresh.length) return ok
+    let a = null
+    try {
+      a = await ag(latePrompt({ posted: routed.posted, replies: base.replies, ids: { review: fresh.filter(x => x.kind === 'review').map(x => x.id), issue: fresh.filter(x => x.kind === 'issue').map(x => x.id) } }),
+        { label: 'late', phase: 'Review', ...tier('sonnet'), schema: LATE })
+    } catch { a = null }
+    if (!isObj(a)) return { ...ok, checked: args.late.at, late: { checked: args.late.at, comments: fresh.length, error: 'the late agent returned nothing, so its comments are read next round' } }
+    const drop = new Set(Array.isArray(a.drop) ? a.drop.filter(isStr) : [])
+    const kept = [], gone = []
+    routed.posted.forEach((f, i) => (drop.has(`N${i + 1}`) ? gone : kept).push(f))
+    const replies = [...base.replies]
+    for (const { thread, body } of list(a.replies)) {
+      if (!known.has(thread) || !isStr(body) || !body.trim()) continue
+      const at = replies.findIndex(y => y.thread === thread)
+      // The reviewer's own answer keeps its marker, which carries its state and any moved values.
+      const { body: prior } = at >= 0 ? replies[at] : { body: '' }
+      const mark = (prior.match(/<!-- dev-work:review [^>]*-->/g) || []).pop() || MARK(S.round)
+      const next = { thread, body: `${body.trim()}\n\n${mark}` }
+      if (at >= 0) replies[at] = next
+      else replies.push(next)
+    }
+    return { ...ok, posted: kept, replies, dropped: [...routed.dropped, ...gone.map(f => ({ ...f, reason: 'a comment made while the review ran makes it moot' }))] }
+  }
+  const lateDone = await lateStep()
+  const { posted, dropped } = lateDone
+
+  const states = [...applied.states, ...posted.map(f => ({ disposition: f.disposition, state: 'open', by: 'review' })), ...lateDone.states]
   const capped = !!limit
   const verdict = verdictOf(states, { capped })
   const open = openCounts(states)
   const fixable = states.filter(x => x.state === 'open' && x.disposition === 'blocked').length
   const count = roundsSince(), left = autoLeft(count)
-  const humanIds = new Set(S.humanThreads.map(t => t.id))
-  const replies = list(c.human_replies).filter(h => humanIds.has(h.thread) && isStr(h.reply) && h.reply.trim())
-    .map(h => ({ thread: h.thread, body: `${h.reply.trim()}\n\n${MARK(S.round)}` }))
-
   const openUrls = d => applied.states.filter(x => x.disposition === d && x.state === 'open' && x.url).map(x => x.url)
   const review = {
     event: S.mine ? 'COMMENT' : 'PENDING',
@@ -1061,9 +1160,9 @@ const main = async () => {
     body: summary({ round: S.round, fullPass, since: S.last ? S.last.round : null, verdict, fixable, raisedOpen: open.raised, waiting: applied.needsHuman, backlog, note: c.note, limit, reason, rounds: count, left,
       settled: applied.settled,
       found: posted.reduce((n, f) => ({ ...n, [f.disposition]: (n[f.disposition] || 0) + 1 }), {}),
-      links: { blocked: openUrls('blocked'), raised: openUrls('raised') } }),
+      links: { blocked: openUrls('blocked'), raised: openUrls('raised') }, lateUrls: lateDone.urls, checked: lateDone.checked }),
     comments: [...posted.map(f => ({ path: f.path, line: f.line, body: render(f, S.round) })), ...polishComments(c)],
-    replies: [...applied.replies, ...replies],
+    replies: lateDone.replies,
     resolve: applied.resolve,
     unresolve: applied.unresolve,
   }
@@ -1071,7 +1170,7 @@ const main = async () => {
   const waitingOn = (by, d) => states.filter(x => x.state === 'open' && x.by === by && (d === undefined || x.disposition === d)).length
   const waiting = { review: { blocked: waitingOn('review', 'blocked'), raised: waitingOn('review', 'raised') }, user: waitingOn('user') }
   const record = { dropped: dropped.map(f => ({ headline: f.headline, location: f.location, reason: f.reason })), tracer: accounts.join('\n\n') }
-  return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, waiting, record, codex: { ran: codex.ran, reason: codex.reason } },
+  return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, waiting, record, late: lateDone.late, codex: { ran: codex.ran, reason: codex.reason } },
     { from: fullPass ? pr.base : args.since, head: pr.head, limitReason: limit ? reason : null })
 }
 

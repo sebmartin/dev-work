@@ -14,6 +14,8 @@ export const defaults = {
   consolidator: () => empty,
   codex: () => ({ exit_code: 0, output: JSON.stringify({ findings: [] }), stderr: '' }),
   verifier: () => ({ threads: [], findings: [] }),
+  'late-check': () => ({ exit_code: 0, output: JSON.stringify({ checked_at: '2026-01-01T09:00:00Z', comments: [] }), stderr: '' }),
+  late: () => ({ drop: [], replies: [] }),
   tracer: () => ({ findings: [], does_more: false, reason: '', account: 'traced nothing' }),
 }
 const kind = label => (label.startsWith('lens-') ? 'lens' : label)
