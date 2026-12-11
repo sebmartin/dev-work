@@ -146,8 +146,9 @@ const same = (a, b) => !!a && !!b && a === b
 const rulings = [], parked = [], surfaced = [], carry = []
 // backlog: for later, offered as todos at close. dropped: the run's record only. rerouted: findings the arbiter
 // re-routed (filled from Task 9 on). pr_notes: stale pull request text, for the write-up. open_findings: what was
-// open when the run paused or failed.
-const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = []
+// open when the run paused or failed. openBefore: what was open when the run before a re-plan ended; the planner
+// sees it, and it is carried only by a run that pauses or fails again, so a done run never lists it as open.
+const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = [], openBefore = []
 const rule = (...lines) => rulings.push(...lines)
 // Sets each finding's disposition once, from its severity and likelihood at this design's level, and records the
 // ones that leave the run. Returns those the run still acts on.
@@ -172,7 +173,7 @@ const replanHeadOk = !!RP && /^[0-9a-f]{40}$/.test(RP.head || '')
 if (RP) {
   rule(...(RP.rulings || []).map(x => `Before the re-plan: ${x}`))
   backlog.push(...(RP.backlog || []).map(x => `before the re-plan: ${x}`))
-  open_findings.push(...(RP.open_findings || []).map(x => `before the re-plan: ${x}`))
+  openBefore.push(...(RP.open_findings || []).map(x => `before the re-plan: ${x}`))
   parked.push(...(RP.parked || []).map(x => `before the re-plan: ${x}`))
   surfaced.push(...(RP.surfaced || []).map(x => `before the re-plan: ${x}`))
 }
@@ -214,7 +215,8 @@ const result = (status, extra = {}) => {
   // Whatever is open in the running phase (task, final review or review round) is recorded on any failure or pause.
   if (openNow && (status === 'failed' || status === 'paused')) recordOpen(openNow.prefix, openNow.items, status)
   openNow = null
-  const obj = { status, head: branchHead, plan: planText, tasks, rulings, parked, surfaced, backlog, dropped, rerouted, pr_notes, open_findings, carried: carry,
+  const open = status === 'failed' || status === 'paused' ? [...openBefore, ...open_findings] : open_findings
+  const obj = { status, head: branchHead, plan: planText, tasks, rulings, parked, surfaced, backlog, dropped, rerouted, pr_notes, open_findings: open, carried: carry,
     ...(RP && plan ? { replan_counts: replanCounts() } : {}), ...extra }
   return { ...obj, report: reportOf(obj) }
 }
@@ -738,7 +740,7 @@ const planned = await ag(`Write the implementation plan for the design below, fo
 
 Read the code as you need to, and run the repository's existing commands, but don't write or run new code.
 
-- The design is decided: plan it, don't redesign it. Plan only what it asks; anything else goes under Follow-ups.
+- The design is decided: plan it, don't redesign it. Plan only what it asks; anything else you leave out goes in follow_ups, as a deliberate scope cut.
 - Nobody will answer questions. Make the call and record it under Assumptions.
 - If the design covers several independent subsystems, plan them in order anyway, each producing working, testable software, and say so under Assumptions.
 

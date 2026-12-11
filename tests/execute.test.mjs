@@ -265,6 +265,19 @@ test('a re-plan from the saved plan alone treats every task as unverified', asyn
   assert.match(prompt('plan'), /unverified/)
 })
 
+test('the planner and the write-up both call follow_ups deliberate scope cuts', async () => {
+  const { prompt } = await run(start)
+  assert.match(prompt('plan'), /goes in follow_ups, as a deliberate scope cut/); assert.doesNotMatch(prompt('plan'), /Follow-ups/)
+  assert.match(prompt('write-up'), /Deliberate scope cuts:/)
+})
+
+test('findings open before a re-plan are carried by a paused run and never listed as open by a done one', async () => {
+  const done = await run(replanArgs, { plan: replanned })
+  assert.equal(done.result.status, 'done'); assert.deepEqual(done.result.open_findings, [])
+  const paused = await run(replanArgs, { plan: replanned, 'pre-flight': () => ({ scan: [], task_models: [], rulings: [], question: asking }) })
+  assert.equal(paused.result.status, 'paused'); assert.deepEqual(paused.result.open_findings, ['before the re-plan: OLD-OPEN'])
+})
+
 test('a re-plan that pauses before building still reports its kept and dropped tasks', async () => {
   const { result } = await run(replanArgs, { plan: replanned, 'pre-flight': () => ({ scan: [], task_models: [], rulings: [], question: asking }) })
   assert.equal(result.status, 'paused')
