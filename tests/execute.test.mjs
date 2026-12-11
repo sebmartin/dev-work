@@ -216,6 +216,35 @@ test('a polish commit outside the accepted ranges sends the PR back for a normal
     assert.match(result.report, /- Polish: sent back for a normal round$/)
   }
 })
+test('polishInside rejects diffs the accepted suggestions do not cover and accepts the edges', async () => {
+  const items = [{ id: 'PR2-1', disposition: 'polish', text: 'a', path: 'a.js', start_line: 3, line: 5, replacement: 'x\ny' }, { id: 'PR2-2', disposition: 'polish', text: 'b', path: 'a.js', start_line: 10, line: 10, replacement: 'z' }]
+  const H = 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n'
+  const cases = [
+    ['diff --git a/a.js b/b.js\nsimilarity index 100%\nrename from a.js\nrename to b.js\n', false, 'rename'],
+    ['diff --git a/a.js b/a.js\nold mode 100644\nnew mode 100755\n', false, 'mode change'],
+    ['diff --git a/a.js b/a.js\nBinary files a/a.js and b/a.js differ\n', false, 'binary'],
+    ['', false, 'empty'],
+    [H + '@@ -3 +3 @@\n-a\n+x\ndiff --git a/c.js b/c.js\nold mode 100644\nnew mode 100755\n', false, 'second block without hunk'],
+    [H + '@@ -3 +3 @@\n-a\n+x\ndiff --git a/c.js b/c.js\n--- a/c.js\n+++ b/c.js\n@@ -1 +1 @@\n-a\n+x\n', false, 'second file not accepted'],
+    [H + '@@ -3 +3 @@\n-a\n+x\n@@ -8 +8 @@\n-a\n+y\n', false, 'second hunk outside'],
+    [H + '@@ -3,3 +3,2 @@\n-a\n-b\n-c\n+x\n+y\n', true, 'multi-line range'],
+    [H + '@@ -3,3 +3,2 @@\n-a\n-b\n-c\n+x\n+y\n@@ -10 +9 @@\n-q\n+z\n', true, 'two suggestions, one file'],
+    [H + '@@ -2,0 +3 @@\n+x\n', true, 'insertion just before the range'],
+    [H + '@@ -5,0 +6 @@\n+x\n', true, 'insertion at the end of the range'],
+    [H + '@@ -1,0 +2 @@\n+x\n', false, 'insertion too early'],
+    [H + '@@ -6,0 +7 @@\n+x\n', false, 'insertion too late'],
+    [H + '@@ -3,2 +2,0 @@\n-a\n-b\n', true, 'pure deletion inside'],
+    [H + '@@ -3 +3 @@\n-a\n\\ No newline at end of file\n+x\n\\ No newline at end of file\n', true, 'no newline marker'],
+  ]
+  for (const [diff, ok, name] of cases) {
+    const { result } = await run(round(items), { 'round-2-polish': () => ({ decisions: items.map(i => ({ id: i.id, accept: true, reason: 'ok' })), head_sha: sha('f'), test_command: 'node --test' }), 'round-2-polish-check': () => ({ commits: 1, diff, test_exit: 0 }) })
+    assert.equal(result.pr_status, ok ? 'ready_to_merge' : 'pending_review', name)
+  }
+})
+test('a polish with no test command is checked for exit 0', async () => {
+  const { calls } = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'r', path: 'a.js', start_line: 3, line: 3, replacement: 'x' }]), { 'round-2-polish': () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'ok' }], head_sha: sha('f'), test_command: '' }) })
+  assert.match(calls.find(c => c.label === 'round-2-polish-check').prompt, /no test command to run: return 0/)
+})
 test('polish runs before any fix commit, on the reviewed head', async () => {
   const { calls } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'polish', text: 'p', path: 'a.js', start_line: 1, line: 1, replacement: 'z' }]), { 'round-2-polish': () => ({ decisions: [{ id: 'PR2-2', accept: false, reason: 'no' }], head_sha: sha('d'), test_command: '' }) })
   const labels = calls.map(c => c.label); assert.ok(labels.indexOf('round-2-polish') < labels.indexOf('round-2-fix-r1'))

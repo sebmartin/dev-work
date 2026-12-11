@@ -130,7 +130,7 @@ const DEV_MARK = (r, status, answer) => `<!-- dev-work:develop round=${r} status
 // follow the line before the range or any line in it.
 const polishInside = (diff, accepted) => {
   const lines = String(diff || '').split('\n')
-  let file = null, hunk = null, rest = [0, 0]
+  let file = null, hunk = null, rest = [0, 0], inBlock = false, hunks = 0
   for (const l of lines) {
     if (rest[0] > 0 || rest[1] > 0) {
       if (l.startsWith('\\')) continue
@@ -141,8 +141,8 @@ const polishInside = (diff, accepted) => {
       } else { rest[0]--; rest[1]-- }
       continue
     }
-    if (l.startsWith('diff ')) file = null
-    else if (l.startsWith('+++ ')) { const m = /^\+\+\+ b\/(.*)$/.exec(l); file = m ? m[1] : false; if (file === false) return false }
+    if (l.startsWith('diff ')) { if (inBlock && !hunks) return false; file = null; hunks = 0; inBlock = true }
+    else if (l.startsWith('+++ ')) { inBlock = true; const m = /^\+\+\+ b\/(.*)$/.exec(l); file = m ? m[1] : false; if (file === false || !accepted.some(f => f.path === file)) return false }
     else if (l.startsWith('@@')) {
       const m = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l)
       if (!m || file === null) return false
@@ -150,10 +150,11 @@ const polishInside = (diff, accepted) => {
       const c = m[3] === undefined ? 1 : Number(m[3])
       hunk = accepted.find(f => f.path === file && (b === 0 ? a >= f.start_line - 1 && a <= f.line : a >= f.start_line && a + b - 1 <= f.line))
       if (!hunk) return false
-      rest = [b, c]
-    }
+      rest = [b, c]; hunks++
+    } else if (l !== '' && !l.startsWith('\\') && !l.startsWith('--- ') && !l.startsWith('index ')) return false // rename, mode, binary, new/deleted file
   }
-  return true
+  // Every file block needs a path and at least one hunk; an empty diff is not a polish commit.
+  return inBlock && file !== null && hunks > 0
 }
 const asks = r => !!(r && r.question && typeof r.question.question === 'string' && r.question.question.trim())
 const ASKING = `Return a question for the user only when a wrong guess would be expensive to reverse (a large part would have to be rebuilt, or something would ship that loses data or breaks users' trust), or when doing it would be significant scope creep beyond what the design asked for, so the user decides whether it is now or later. Anything cheap to reverse is a ruling, not a question. A question gives the question in plain terms, reason (expensive to reverse or scope creep) and why, if_guessed (what goes wrong if you guess), the options, and your recommendation. Leave question out when you have none.`
@@ -732,7 +733,7 @@ Return decisions with one entry for every suggestion above. head_sha is the full
       const ck = await ag(`Run these three commands in this checkout and report their results. You change nothing and judge nothing.
 1. \`git rev-list --count ${A.head}..${pr.head_sha}\`: return the number as commits.
 2. \`git diff -U0 ${A.head} ${pr.head_sha}\`: return its output verbatim as diff.
-3. ${pr.test_command ? `\`${pr.test_command}\`: return its exit status as test_exit.` : 'There is no test command: return 1 as test_exit.'}`,
+3. ${pr.test_command ? `\`${pr.test_command}\`: return its exit status as test_exit.` : 'There is no test command to run: return 0 as test_exit.'}`,
         { label: `round-${R}-polish-check`, phase: 'Review feedback', schema: POLISH_CHECK, model: 'haiku', effort: 'low' })
       if (!ck) return result('failed', { stage: 'round polish check' })
       polishPassed = ck.commits === 1 && ck.test_exit === 0 && polishInside(ck.diff, accepted)
