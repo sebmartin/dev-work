@@ -12,10 +12,19 @@ const EXECUTE = readFileSync(new URL('../workflows/execute.js', import.meta.url)
 const BLOCK_RE = /\/\/ ---- shared routing: begin ----\n([\s\S]*?)\/\/ ---- shared routing: end ----/
 const blockOf = text => (text.match(BLOCK_RE) || [])[1] || null
 
-const load = text => vm.runInNewContext(`${blockOf(text)}\n;({ route, robustnessOf, ROUTES, FINDING_GUIDE, TEST_WEAKENING })`)
+const load = text => vm.runInNewContext(`${blockOf(text)}\n;({ KIND_VALUES, SEVERITY_VALUES, LIKELIHOOD_VALUES, ROBUSTNESS_LEVELS, DISPOSITION_VALUES, route, robustnessOf, ROUTES, FINDING_GUIDE, TEST_WEAKENING })`)
 
 test('the routing block is identical in both workflows', () => {
   assert.ok(blockOf(REVIEW_WF)); assert.equal(blockOf(REVIEW_WF), blockOf(EXECUTE))
+})
+
+test('the value lists hold the names, values and order the design gives', () => {
+  const { KIND_VALUES, SEVERITY_VALUES, LIKELIHOOD_VALUES, ROBUSTNESS_LEVELS, DISPOSITION_VALUES } = load(REVIEW_WF)
+  assert.deepEqual([...KIND_VALUES], ['defect', 'completeness', 'robustness', 'maintainability'])
+  assert.deepEqual([...SEVERITY_VALUES], ['high', 'medium', 'low'])
+  assert.deepEqual([...LIKELIHOOD_VALUES], ['likely', 'plausible', 'remote'])
+  assert.deepEqual([...ROBUSTNESS_LEVELS], ['prototype', 'personal', 'production'])
+  assert.deepEqual([...DISPOSITION_VALUES], ['blocked', 'raised', 'polish', 'backlog', 'drop'])
 })
 
 const TABLE = {
