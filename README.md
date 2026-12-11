@@ -45,26 +45,26 @@ sequenceDiagram
         end
     end
     W->>W: Review the whole branch
-    W->>W: Deferral check: what goes wrong if what's being left out ships?
-    alt Real harm that needs a design change
-        W-->>O: Pause with a question
+    W->>W: Route each finding by the robustness level
+    alt A blocked finding that needs a design change
+        W-->>O: ⏸ Pause with a question
         O->>T: Log the pause
         O->>You: Put the question to you
         You-->>O: Your answer
         O->>W: Re-plan on the same branch
     else Otherwise
-        opt Real harm
-            W->>W: Fix it, then review the fix
+        opt Blocked findings
+            W->>W: Fix them, then review the fix
         end
         W->>W: Write the PR description
         W-->>O: Result and PR text
         O->>G: Push the branch, open a pull request
-        O->>T: Log the run, the PR link and what was left unfixed
+        O->>T: Log the run, the PR link and the backlog
         loop Each time you leave review comments
             You->>G: Review comments
             You->>O: /dev-work:develop with the todo
             O->>W: Launch a review round with your comments
-            W->>W: Fix, review the fix, deferral check, write replies
+            W->>W: Answer each thread, fix what is blocked, review the fix
             W-->>O: Changes and replies
             O->>You: What changed, push?
             You-->>O: Yes
@@ -79,7 +79,7 @@ sequenceDiagram
 `/dev-work:develop <todo>` does the rest. It asks you only when a decision is expensive to reverse or would grow the work beyond the design, and then it pauses on that question with everything it has built kept. The Claude session you run it in becomes the orchestrator: it does the parts that touch you, the thread and GitHub, and a workflow of separate agents does the building.
 
 1. It creates a git worktree on a branch of its own for the todo, under the repository's `.claude/worktrees/`, and moves the orchestrator into it.
-2. It launches a dynamic workflow called `execute` with the design's text. The workflow plans the design, then builds it the way Superpowers' subagent-driven-development skill describes: for each task, one agent implements it, another reviews it, and a third checks anything the reviewer couldn't verify, with up to five rounds of fixes. Questions that Superpowers would normally leave to a person are decided by a separate agent. What's cheap to reverse it decides and records with its reason. What's expensive to get wrong, or would grow the work beyond the design, it asks you about, and the run pauses on that question with everything it has built kept. After the last task, the whole branch is reviewed once more. Then a separate agent checks everything that was set aside along the way (findings deferred as minor, filed as out of scope, or parked) and works out what would actually go wrong if the branch shipped without it. Anything that causes real harm is fixed before the pull request, or, if fixing it needs a design decision, the run pauses and asks you. What's left that doesn't matter is recorded as a ruling you can read in the pull request. Only then does an agent write the pull request description.
+2. It launches a dynamic workflow called `execute` with the design's text. The workflow plans the design, then builds it the way Superpowers' subagent-driven-development skill describes: for each task, one agent implements it, another reviews it, and a third checks anything the reviewer couldn't verify, with up to five rounds of fixes. Questions that Superpowers would normally leave to a person are decided by a separate agent. What's cheap to reverse it decides and records with its reason. What's expensive to get wrong, or would grow the work beyond the design, it asks you about, and the run pauses on that question with everything it has built kept. After the last task, the whole branch is reviewed once more. Every reviewer reports failures, never fixes: each finding states what goes wrong, with a kind, a severity and a likelihood, and code routes it to a disposition (see below). An arbiter agent then looks at the findings that were not fixed, and what causes real harm is fixed before the pull request, or, if fixing it needs a design decision, the run pauses with a ⏸ message and asks you. What is left over is recorded as a ruling you can read in the pull request. Only then does an agent write the pull request description.
 3. It reads the commit messages and the description for anything private, pushes the branch and opens the pull request.
 4. It records the run, the pull request link and what it found but didn't fix in a `log.md` next to the design, and, once the run ends with a pull request, removes the worktree. A paused run keeps its worktree. The branch stays, so you can check it out to try the change; a review round recreates the worktree.
 
@@ -87,9 +87,55 @@ Inside the workflow, everything passes as text: each agent gets the full instruc
 
 You review the pull request and merge it yourself. The pull request holds the full record of the work for reviewers and later readers; the log in the thread is the short local trail that points to it, including a line for each review round.
 
-`/dev-work:review <PR>` reviews a pull request, yours or someone else's. The first run is a full review whose findings use deep-review's finding format. Later runs check the author's fixes, reply in each finding's thread, and review what changed since the last round. They don't raise nitpicks. The verdict is decided in code, not by an agent: `needs_work` when a 🔴 or 🟠 is open that the author can still act on, `needs_human` when only threads that need a person's judgement are left, and `ready_to_merge` otherwise. A thread you start on a PR is a 🔴 blocker whatever it opens with; it counts towards the verdict, the reviewer answers it in later rounds, and it is resolved once settled on your own PRs. A thread you start and then resolve yourself counts as closed. Other people's threads, and comments outside threads (a review's body, the PR conversation), are read as context, never as findings. The PR is read once by a script into `.dev-work/pr.json` in the review worktree, which the agents read; only its metadata goes into the launch. A rebased PR gets a full review. A run with nothing new (the same head and no new comment) posts nothing and returns `no_change`.
+`/dev-work:review <PR>` reviews a pull request, yours or someone else's. The first run is a full review. Later runs check the author's fixes, reply in each finding's thread, and review what changed since the last round. A run with nothing new (the same head and no new comment) posts nothing and returns `no_change`. A rebased PR gets a full review.
 
-Each round is posted as one review: findings inline, a short summary with a recap of the round, the verdict and a footer line, and an invisible marker line at the end of each comment. The summary's marker records the round, whether it was a full pass, the verdict and `auto_rounds_left` (no status); finding comments record their severity and reviewer replies their state. Three automatic rounds are allowed since the latest full pass, and at 0 the summary says later rounds wait for you. That is a flag for a later automatic loop, not a verdict, and the reviewer keeps reviewing when it is run again. On your own PRs the review is submitted as a `COMMENT`, never an approval or a request for changes, and threads whose fixes hold are resolved. On anyone else's PR the review is saved as a pending draft for you to read and submit, settled threads get a reply starting `✅ Settled`, and none is resolved. Your GitHub logins are read from `dev-work/review-logins` in the Claude Code configuration directory (`~/.claude` unless `$CLAUDE_CONFIG_DIR` is set), one per line, with blank lines and lines starting with `#` ignored. When the file is missing, the active `gh` account is used, and the command stops if that account is a bot. If the Codex CLI is installed and signed in, full passes also get a second opinion from it.
+### Findings and dispositions
+
+A finding states a failure: what goes wrong, and for whom. It has a kind (`defect`, `completeness`, `robustness` or `maintainability`), a severity (`high`, `medium` or `low`) and a likelihood (`likely`, `plausible` or `remote`). It never carries a fix or a prescribed change. Code, not an agent, turns these into one of five dispositions:
+
+- **blocked**: the author has to deal with it before the PR is ready. It counts towards the verdict.
+- **raised**: shown to the author as a question or a risk to weigh. It never blocks.
+- **polish**: a small improvement offered as a GitHub suggestion. It is never counted and never blocks. If it is declined, it is settled.
+- **backlog**: not posted on the PR. It goes on the develop log's Not fixed list, and from there you can keep it as a todo.
+- **drop**: discarded.
+
+The disposition is set once, when the finding is first posted (or first reported in a build), and is stored and shown from then on. It changes only when a later reply changes the severity or likelihood on new facts.
+
+### The robustness level
+
+How much a finding matters depends on what the change is for. The design carries a line of its own, `Robustness: prototype`, `Robustness: personal` or `Robustness: production`, and `/dev-work:design` asks you to confirm it. With no design, or no such line, the level is `production`. Only a line that starts with `Robustness:` counts; the word in prose or backticks does not.
+
+Three routing tables turn severity and likelihood into a disposition. In each cell the columns are likely, plausible, remote.
+
+| Severity | personal | production | prototype |
+|---|---|---|---|
+| high | blocked, blocked, raised | blocked, blocked, raised | blocked, blocked, raised |
+| medium | blocked, blocked, backlog | blocked, blocked, raised | blocked, raised, drop |
+| low | raised, backlog, drop | raised, backlog, drop | drop, drop, drop |
+
+### The comment and its marker
+
+Each finding comment opens with its disposition, so it reads at a glance:
+
+- `🛑 **Blocked** · Defect · High, plausible: <headline>`
+- `🙋 **Raised** · Completeness · Medium, likely: <headline>`
+- `💅 **Polish**: <text>`
+
+Each comment ends with an invisible marker, `<!-- dev-work:review round=<n> disposition=<d> kind=<k> severity=<s> likelihood=<l> -->`; a polish comment records `disposition=polish` only. Code reads the markers, never the emoji or the visible words, and the latest marker in a thread that holds a disposition is the one in force.
+
+### The verdict
+
+The verdict is decided in code from the dispositions of open threads: `needs_work` when any blocked thread is open, `needs_human` when only threads that need a person's judgement are left, and `ready_to_merge` otherwise. Raised and polish threads never block. A thread you start on a PR is read as blocked whatever it opens with; the reviewer answers it in later rounds, and it is resolved once settled on your own PRs. A thread you start and then resolve yourself counts as closed. Other people's threads, and comments outside threads, are read as context, never as findings.
+
+### Rounds
+
+A full pass runs several reviewers and a consolidator, and Codex when it is installed and signed in. Later rounds are lighter: a verifier checks the author's fixes and replies in each thread, and a tracer (on Opus) follows how the changed code is used and reports what this round's changes break. The tracer can ask for a full pass when the change has grown beyond what the first review saw. There are at most two full passes per PR, the first round included. A comment made during a round is picked up by a late-comment check, so the next round reads it. Backlog findings are not posted; they are kept for the develop log's list of what was not fixed.
+
+Each round is posted as one review: findings inline, a short summary with a recap of the round, the verdict and a footer line. The summary's marker records the round, whether it was a full pass, the verdict and `auto_rounds_left` (no status). Three automatic rounds are allowed since the latest full pass, and at 0 the summary says later rounds wait for you. That is a flag for a later automatic loop, not a verdict, and the reviewer keeps reviewing when it is run again. On your own PRs the review is submitted as a `COMMENT`, never an approval or a request for changes, and threads whose fixes hold are resolved. On anyone else's PR the review is saved as a pending draft for you to read and submit, settled threads get a reply starting `✅ Settled`, and none is resolved. Polish items are posted as multi-line GitHub suggestions. Your GitHub logins are read from `dev-work/review-logins` in the Claude Code configuration directory (`~/.claude` unless `$CLAUDE_CONFIG_DIR` is set), one per line, with blank lines and lines starting with `#` ignored. When the file is missing, the active `gh` account is used, and the command stops if that account is a bot.
+
+The PR is read once by a script into `.dev-work/pr.json` in the review worktree, which the agents read; only its metadata goes into the launch.
+
+A session plays one role: a session that has run `/dev-work:develop` does not run `/dev-work:review`, and the other way round, so a reviewer never grades its own work.
 
 ## Keeping thread content private
 
@@ -135,10 +181,10 @@ Run it again after the author pushes fixes or replies. Each run is one round. Th
 
 You can follow a develop run with `/workflows`. It ends with a pull request, with a question for you, or with a report explaining why it failed. Run the same command again later and develop picks up where the todo stands:
 
-- **After you review the pull request** and leave comments or ask for changes, it fixes them on the same branch, has the fixes reviewed, shows you what changed and asks before pushing and replying to your comments. Each reply goes in its comment's thread and ends with an invisible marker so `/dev-work:review` can tell develop's replies from a person's; the marker also records that the PR is waiting for the reviewer. develop never resolves a thread, and it skips threads the reviewer has settled and the reviewer's round summaries, reading a settled thread again only when you've replied in it. If you have the branch checked out somewhere at the time, it asks you to switch away first. A worktree dev-work left behind, from an older version or an interrupted run, is removed for you as long as it holds no uncommitted changes.
+- **After you review the pull request** and leave comments or ask for changes, develop answers each thread as a discussion: it fixes what is blocked on the same branch, has the fixes reviewed, and where it disagrees it says so with its reason instead of changing the code. It shows you what changed and asks before pushing and replying to your comments. Each reply goes in its comment's thread and ends with an invisible marker so `/dev-work:review` can tell develop's replies from a person's. develop never resolves a thread, and it skips threads the reviewer has settled and the reviewer's round summaries, reading a settled thread again only when you've replied in it. A round with only polish suggestions left ends `ready_to_merge`. If you have the branch checked out somewhere at the time, it asks you to switch away first. A worktree dev-work left behind, from an older version or an interrupted run, is removed for you as long as it holds no uncommitted changes.
 - **If a run failed or was interrupted,** resume the session that ran it and run the command again: completed steps aren't redone. A failed run that can't be resumed is re-planned on the same branch, not rebuilt on a new one.
-- **If a run paused with a question,** its question is asked in the develop session. You answer there, develop records the answer in the design's decision log and re-plans on the same branch, keeping the tasks that still hold. You can instead rework the design with `/dev-work:design` and run develop again. A review round can pause the same way. Your answer is recorded, and the round runs again on the same branch with the same feedback; nothing already pushed is rewritten.
-- **After you merge,** it lists what the log says wasn't fixed in the pull request, asks which to keep as todos, and retires the todo. The branch is kept.
+- **If a run paused with a question,** its question is asked in the develop session. You answer there, develop records the answer in the design's decision log and re-plans on the same branch, keeping the tasks that still hold. You can instead rework the design with `/dev-work:design` and run develop again. A review round can pause the same way, with a ⏸ message. Your answer is recorded, and the round runs again on the same branch with the same feedback; nothing already pushed is rewritten.
+- **After you merge,** it lists the backlog items the log recorded as not fixed, asks which to keep as todos, and retires the todo. The branch is kept.
 
 While a run is building, the plan it's working from is in the worktree at `.dev-work/implementation-plan.md`; when the run ends it's copied next to the design as `implementation-plan.md`. A re-plan keeps the superseded plan as `implementation-plan-<n>.md`.
 
