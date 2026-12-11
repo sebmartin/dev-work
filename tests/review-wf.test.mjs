@@ -896,6 +896,17 @@ test('a polish suggestion is fenced past its backticks and dropped when it canno
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: 'a ```` b' }), pol({ path: 'elsewhere.js' }), pol({ start_line: 9, line: 4 })] }) })
   assert.equal(result.review.comments.length, 1); assert.match(result.review.comments[0].body, /^`{5}suggestion\n/m)
 })
+test('a polish deletion is an empty suggestion block and a trailing newline adds no blank line', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: '' }), pol({ replacement: 'x\n' })] }) })
+  const [d, t] = result.review.comments
+  assert.match(d.body, /\n\n```suggestion\n```\n\n/)
+  assert.match(t.body, /```suggestion\nx\n```\n/)
+})
+test('the consolidator is told not to repeat polish an existing thread already suggests', async () => {
+  const t = thread('P1', '<!-- dev-work:review round=1 disposition=polish -->', [])
+  const { calls } = await run({ ...pr1, since: sha('a'), rounds: [review(1, { full: true })], threads: [t] }, {})
+  assert.match(calls.find(c => c.label === 'consolidator').prompt, /polish: leave out a polish edit when any existing thread/)
+})
 test('a single-line polish range omits start_line', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ start_line: 4 })] }) })
   assert.equal('start_line' in result.review.comments[0], false)
