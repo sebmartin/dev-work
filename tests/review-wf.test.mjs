@@ -1043,3 +1043,17 @@ test('a finding thread with a person\'s comment after the last check is verified
   assert.ok((await run(args(3.5))).calls.some(c => c.label === 'verifier'))
   assert.ok(!(await run(args(2.5))).calls.some(c => c.label === 'verifier'))
 })
+
+test('a user\'s reply made during a round and folded into the reviewer\'s answer still settles the thread next round', async () => {
+  const lateUser = { checked_at: iso(9), comments: [{ kind: 'review', id: 3, in_reply_to: 77, author: 'seb', created_at: iso(8), url: 'https://x/reply3', mark: null }] }
+  const verdict = { threads: [{ id: 'T1', action: 'still_wrong', basis: 'fix', evidence: '', reply: 'Still fails.', severity: '', likelihood: '', why_changed: '' }], findings: [] }
+  const r = await run(withOpen, { ...lateOut(lateUser), verifier: () => verdict, late: () => ({ drop: [], replies: [{ thread: 'T1', body: 'Still fails, and seb said leave it.' }] }) })
+  const body = r.result.review.replies.find(x => x.thread === 'T1').body
+  assert.match(body, /reply=still_open folded=1 -->$/)
+  // Next round: the user's comment (created during the last one) sits before the reviewer's folded reply.
+  const next = { ...pr1, rounds: [review(1, { full: true }), review(2, { at: 3 })], since: sha('a'), threads: [thread('T1', rv(1), [{ author: 'seb', at: 0.6, mark: dv(1) }, { author: 'seb', at: 2, mark: null }, { author: 'seb', at: 3, mark: body.match(/<!--.*-->/)[0] }])] }
+  const settle = await run(next, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'You said to leave it.')] }) })
+  assert.match(settle.result.review.replies[0].body, /reply=settled/)
+  const plain = { ...next, threads: [thread('T1', rv(1), [{ author: 'seb', at: 0.6, mark: dv(1) }, { author: 'seb', at: 2, mark: null }, { author: 'seb', at: 3, mark: rp(2, 'still_open') }])] }
+  assert.equal((await run(plain, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'x')] }) })).result.review.replies.length, 0)
+})

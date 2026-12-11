@@ -200,7 +200,7 @@ test('raised items are fixed or declined in round 1 and never re-reviewed', asyn
 test('a polish-only round makes one commit and leaves the PR ready_to_merge', async () => {
   const { calls, result } = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'rename', path: 'a.js', start_line: 3, line: 3, replacement: 'const total = 0' }]), {
     'round-2-polish': () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'clearer' }], head_sha: sha('f'), test_command: 'node --test' }),
-    'round-2-polish-check': () => ({ commits: 1, diff: 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-const n = 0\n+const total = 0\n', test_exit: 0 }) })
+    'round-2-polish-check': () => ({ commits: 1, diff: 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-const n = 0\n+const total = 0\n', test_exit: 0, images: [{ id: 'PR2-1', text: 'const total = 0' }] }) })
   assert.equal(result.pr_status, 'ready_to_merge'); assert.ok(!calls.some(c => /fix-r|re-review/.test(c.label)))
   assert.equal(result.replies[0].reply, `Applied in ${sha('f').slice(0, 7)}.\n\n<!-- dev-work:develop round=2 status=ready_to_merge answer=change -->`)
   assert.equal(result.final_head, sha('f')); assert.equal(result.pr_body, ''); assert.ok(!calls.some(c => c.label === 'round-2-write-up'))
@@ -212,7 +212,7 @@ test('a polish commit outside the accepted ranges sends the PR back for a normal
   for (const check of [{ commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -9 +9 @@\n-x\n+y\n', test_exit: 0 }, { commits: 2, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+const total = 0\n', test_exit: 0 },
     { commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+const total = 0\n', test_exit: 1 }, { commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+something else\n', test_exit: 0 },
     { commits: 1, diff: '--- a/b.js\n+++ b/b.js\n@@ -3 +3 @@\n-a\n+const total = 0\n', test_exit: 0 }]) {
-    const { result } = await run(round(items), { ...polish, 'round-2-polish-check': () => check }); assert.equal(result.pr_status, 'pending_review')
+    const { result } = await run(round(items), { ...polish, 'round-2-polish-check': () => ({ images: [{ id: 'PR2-1', text: 'const total = 0' }], ...check }) }); assert.equal(result.pr_status, 'pending_review')
     assert.match(result.report, /- Polish: sent back for a normal round$/)
   }
 })
@@ -237,13 +237,29 @@ test('polishInside rejects diffs the accepted suggestions do not cover and accep
     [H + '@@ -3 +3 @@\n-a\n\\ No newline at end of file\n+x\n\\ No newline at end of file\n', true, 'no newline marker'],
   ]
   for (const [diff, ok, name] of cases) {
-    const { result } = await run(round(items), { 'round-2-polish': () => ({ decisions: items.map(i => ({ id: i.id, accept: true, reason: 'ok' })), head_sha: sha('f'), test_command: 'node --test' }), 'round-2-polish-check': () => ({ commits: 1, diff, test_exit: 0 }) })
+    const { result } = await run(round(items), { 'round-2-polish': () => ({ decisions: items.map(i => ({ id: i.id, accept: true, reason: 'ok' })), head_sha: sha('f'), test_command: 'node --test' }), 'round-2-polish-check': () => ({ commits: 1, diff, test_exit: 0, images: [{ id: 'PR2-1', text: 'x\ny' }, { id: 'PR2-2', text: 'z' }] }) })
     assert.equal(result.pr_status, ok ? 'ready_to_merge' : 'pending_review', name)
   }
 })
-test('a polish with no test command is checked for exit 0', async () => {
-  const { calls } = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'r', path: 'a.js', start_line: 3, line: 3, replacement: 'x' }]), { 'round-2-polish': () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'ok' }], head_sha: sha('f'), test_command: '' }) })
-  assert.match(calls.find(c => c.label === 'round-2-polish-check').prompt, /no test command to run: return 0/)
+test('a polish with no test command is sent back for a normal round', async () => {
+  const { calls, result } = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'r', path: 'a.js', start_line: 3, line: 3, replacement: 'x' }]), { 'round-2-polish': () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'ok' }], head_sha: sha('f'), test_command: '' }), 'round-2-polish-check': () => ({ commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+x\n', test_exit: 1, images: [{ id: 'PR2-1', text: 'x' }] }) })
+  assert.match(calls.find(c => c.label === 'round-2-polish-check').prompt, /There is no test command/)
+  assert.equal(result.pr_status, 'pending_review')
+})
+test('a polish commit whose content differs from the accepted replacement is sent back', async () => {
+  const items = [{ id: 'PR2-1', disposition: 'polish', text: 'a', path: 'a.js', start_line: 3, line: 4, replacement: 'const total = 0\nreturn total' }]
+  const polish = { 'round-2-polish': () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'ok' }], head_sha: sha('f'), test_command: 'node --test' }) }
+  const H = 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n'
+  const good = { commits: 1, test_exit: 0, diff: H + '@@ -3,2 +3,2 @@\n-a\n-b\n+const total = 0\n+return total\n', images: [{ id: 'PR2-1', text: 'const total = 0\nreturn total' }] }
+  const bad = [
+    { ...good, diff: H + '@@ -3,2 +2,0 @@\n-a\n-b\n', images: [{ id: 'PR2-1', text: '' }] }, // deletes both lines
+    { ...good, diff: H + '@@ -3,2 +3 @@\n-a\n-b\n+const total = 0\n', images: [{ id: 'PR2-1', text: 'const total = 0' }] }, // only the first line
+    { ...good, diff: H + '@@ -3,2 +3,4 @@\n-a\n-b\n+const total = 0\n+return total\n+const total = 0\n+return total\n', images: [{ id: 'PR2-1', text: 'const total = 0\nreturn total' }, { id: 'x', text: '' }].slice(0, 1).map(i => ({ ...i, text: 'const total = 0\nreturn total\nconst total = 0\nreturn total' })) }, // twice
+    { ...good, images: [] }]
+  assert.equal((await run(round(items), { ...polish, 'round-2-polish-check': () => good })).result.pr_status, 'ready_to_merge')
+  for (const b of bad) assert.equal((await run(round(items), { ...polish, 'round-2-polish-check': () => b })).result.pr_status, 'pending_review')
+  const { prompt } = await run(round(items), { ...polish, 'round-2-polish-check': () => good })
+  assert.match(prompt('round-2-polish-check'), /git show f{40}:a\.js \| sed -n '3,4p'/)
 })
 test('polish runs before any fix commit, on the reviewed head', async () => {
   const { calls } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'polish', text: 'p', path: 'a.js', start_line: 1, line: 1, replacement: 'z' }]), { 'round-2-polish': () => ({ decisions: [{ id: 'PR2-2', accept: false, reason: 'no' }], head_sha: sha('d'), test_command: '' }) })
@@ -262,7 +278,7 @@ test('a polish round with other items stays pending_review and replies to every 
 test('a polish suggestion without start_line is checked as the single line it gives', async () => {
   const { result } = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'p', path: 'a.js', line: 3, replacement: 'z' }]), {
     'round-2-polish': () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'ok' }], head_sha: sha('f'), test_command: 't' }),
-    'round-2-polish-check': () => ({ commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+z\n', test_exit: 0 }) })
+    'round-2-polish-check': () => ({ commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+z\n', test_exit: 0, images: [{ id: 'PR2-1', text: 'z' }] }) })
   assert.equal(result.pr_status, 'ready_to_merge')
 })
 const round1 = { ...start, feedback: [{ id: 'PR1-1', disposition: 'blocked', text: 'rename x' }], round: 1, pr: 'THE-PR-TEXT', head: sha('f') }
@@ -707,4 +723,30 @@ test('polish reaches the implementer with its exact replacement text', async () 
 test('a polish replacement holding backticks is fenced past them', async () => {
   const { prompt } = await run(start, { 'review-1': () => ({ ...defaultsReview(), polish: [{ file: 'a.md', line: 1, text: 'use ```js here' }] }) })
   assert.ok(prompt('task-1-raised').includes('````\nuse ```js here\n````'))
+})
+
+test('a blocked finding the round re-review raises cannot leave the loop on a reply from the fixer', async () => {
+  let n = 0
+  const { calls, result } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), {
+    'round-2-fix-r2': () => ({ ...fixDone(), items: [{ id: 'PR2R1-1', answer: 'reply', reason: 'not a problem' }] }),
+    're-review': () => ({ results: [{ id: 'PR2-1', addressed: true, evidence: 'x.js:1' }, { id: 'PR2R1-1', addressed: true, evidence: 'x.js:2' }], new_findings: n++ ? [] : [F({ id: 'PR2R1-1', text: 'regression' })], out_of_scope: [] }),
+    'round-2-case': () => ({ items: [] }), 'round-2-arbiter': () => ({ items: [] }) })
+  const labels = calls.map(c => c.label)
+  assert.ok(labels.includes('round-2-re-review-r2'), 'the finding is re-reviewed after the reply')
+  assert.equal(result.status, 'done', JSON.stringify(result).slice(0, 300))
+  assert.match(calls.find(c => c.label === 'round-2-fix-r2').prompt, /came from a re-review of your own changes/)
+})
+test('a blocked finding the round re-review raised and nobody fixed goes to the arbiter at the cap', async () => {
+  const { calls, result } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), {
+    'round-2-fix': p => ({ ...fixDone(), items: [...p.matchAll(/^- (PR[\w-]+)/gm)].map(m => ({ id: m[1], answer: 'reply', reason: 'no' })) }),
+    're-review': () => ({ results: [{ id: 'PR2-1', addressed: true, evidence: 'x.js:1' }, { id: 'PR2R1-1', addressed: false, evidence: '' }], new_findings: [F({ id: 'PR2R1-1', text: 'regression' })], out_of_scope: [] }),
+    'round-2-case': () => ({ items: [{ id: 'PR2R1-1', dispute: false, severity: '', likelihood: '', reason: 'stuck' }] }), 'round-2-arbiter': () => ({ items: [] }) })
+  assert.ok(calls.some(c => c.label === 'round-2-case')); assert.equal(result.status, 'paused'); assert.equal(result.held[0].id, 'PR2R1-1')
+})
+test("a user's edit item is applied as asked, with no test-first rule", async () => {
+  const { prompt, result } = await run(round([{ id: 'PR2-1', disposition: 'edit', text: 'reword this comment' }]))
+  const p = prompt('round-2-fix-r1')
+  assert.match(p, /Edits the User Asked For/); assert.match(p, /reword this comment/)
+  assert.doesNotMatch(p, /write a test that reproduces the failure/); assert.doesNotMatch(p, /Blocked Threads/)
+  assert.equal(result.outcome['PR2-1'], 'change')
 })

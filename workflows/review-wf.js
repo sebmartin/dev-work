@@ -565,7 +565,14 @@ ${NO_NEW}`
 // What the verifier's answers turn into, all of it decided here. Ids not in toVerify() are ignored and a missing thread
 // is none. A blocked thread is settled by a fix shown with file:line, or by the user; a raised one by a reply; a thread
 // the user opened only by the user. The user's comment has to come after the reviewer's latest one.
-const userAfterReviewer = t => t.comments.slice(Math.max(t.comments.map(c => c.kind).lastIndexOf('reviewer'), 0) + 1).some(c => c.kind === 'user')
+// A reply the late step folded a user's comment into carries folded=1: that comment was made while the round ran, before
+// the reply was posted, so it counts though it sits before the reply. The boundary is then the reviewer's comment before it.
+const userAfterReviewer = t => {
+  const kinds = t.comments.map(c => c.kind)
+  let at = kinds.lastIndexOf('reviewer')
+  if (at > 0 && field(t.comments[at].mark, 'folded') === '1') at = kinds.lastIndexOf('reviewer', at - 1)
+  return t.comments.slice(Math.max(at, 0) + 1).some(c => c.kind === 'user')
+}
 // develop has answered a thread's latest word: the latest comment that isn't the reviewer's is develop's.
 const developHasLastWord = t => {
   const others = t.comments.filter(c => c.kind !== 'reviewer')
@@ -1132,6 +1139,10 @@ const main = async () => {
         { label: 'late', phase: 'Review', ...tier('sonnet'), schema: LATE })
     } catch { a = null }
     if (!isObj(a)) return { ...ok, checked: args.late.at, late: { checked: args.late.at, comments: fresh.length, error: 'the late agent returned nothing, so its comments are read next round' } }
+    // The user's late replies in a thread, placed by the discussion id in a thread's link; one that no link places
+    // is assigned to the thread the late agent answered.
+    const userLate = fresh.filter(x => x.kind === 'review' && x.in_reply_to !== null && logins.includes(x.author))
+    const threadOf = x => threads.find(t => ((/discussion_r(\d+)/.exec(t.url || '') || [])[1]) === String(x.in_reply_to))
     const drop = new Set(Array.isArray(a.drop) ? a.drop.filter(isStr) : [])
     const kept = [], gone = []
     routed.posted.forEach((f, i) => (drop.has(`N${i + 1}`) ? gone : kept).push(f))
@@ -1141,7 +1152,10 @@ const main = async () => {
       const at = replies.findIndex(y => y.thread === thread)
       // The reviewer's own answer keeps its marker, which carries its state and any moved values.
       const { body: prior } = at >= 0 ? replies[at] : { body: '' }
-      const mark = (prior.match(/<!-- dev-work:review [^>]*-->/g) || []).pop() || MARK(S.round)
+      let mark = (prior.match(/<!-- dev-work:review [^>]*-->/g) || []).pop() || MARK(S.round)
+      // A user's comment made during the round is folded into this reply: say so, so the next round counts it as the
+      // user's word on the thread though it sits before this reply.
+      if (userLate.some(x => { const t = threadOf(x); return t ? t.id === thread : true })) mark = mark.replace(/ -->$/, ' folded=1 -->')
       const next = { thread, body: `${body.trim()}\n\n${mark}` }
       if (at >= 0) replies[at] = next
       else replies.push(next)
