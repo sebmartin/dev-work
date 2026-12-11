@@ -1022,6 +1022,8 @@ test('a late reply is folded into the reviewer\'s answer in that thread, keeping
   const added = await run(withOpen, { ...lateOut(lateReply), late: () => ({ drop: [], replies: [{ thread: 'T1', body: 'A new word.' }] }) })
   assert.ok(added.result.review.replies.some(r => r.thread === 'T1' && /A new word\./.test(r.body) && /dev-work:review round=2/.test(r.body)))
   assert.match(added.calls.find(c => c.label === 'late').prompt, /\.dev-work\/late\.json/)
+  // The late agent can name a thread only if the prompt lists the known ids with their links.
+  assert.ok(added.calls.find(c => c.label === 'late').prompt.includes('- T1: ' + withOpen.threads[0].url))
 })
 test('a late comment already in the snapshot, or from the reviewer\'s own round, is ignored', async () => {
   const dup = { ...pr1, threads: [thread('U1', null, [], {}, 'seb')] }

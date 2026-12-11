@@ -952,12 +952,16 @@ Return exit_code (its exit status), output (what it printed on stdout, verbatim)
 
 // The late agent sees the round as prepared, so it can drop a finding a late comment makes moot and fold a late reply
 // into the reviewer's answer. Findings are N1, N2... in posting order; replies are listed by thread id.
-const latePrompt = ({ posted, replies, ids }) => `${GOAL}
+const latePrompt = ({ posted, replies, ids, threads }) => `${GOAL}
 
 The review round below is ready to post. While it ran, people commented on the pull request. Their comments are in \`.dev-work/late.json\` as \`{ "review_comments": [...], "conversation": [...] }\`: read the ones whose id is listed here. The comments: review comments ${ids.review.join(', ') || 'none'}; conversation comments ${ids.issue.join(', ') || 'none'}.
 
 ## Findings about to be posted
 ${posted.length ? posted.map((f, i) => `- N${i + 1}: ${f.headline} (${f.location})`).join('\n') : 'none'}
+
+## Threads on the pull request
+Each thread id with the link of its first comment. A late review comment belongs to the thread whose first comment has its \`in_reply_to_id\` as the number after \`discussion_r\` in that link (or whose own link is in the thread).
+${threads.length ? threads.map(t => `- ${t.id}: ${t.url || 'no link'}`).join('\n') : 'none'}
 
 ## Replies about to be posted, by thread id
 ${replies.length ? replies.map(({ thread, body }) => `- ${thread}: ${body.replace(/\s*<!-- dev-work:review [^>]*-->\s*$/, '')}`).join('\n') : 'none'}
@@ -1124,7 +1128,7 @@ const main = async () => {
     if (!fresh.length) return ok
     let a = null
     try {
-      a = await ag(latePrompt({ posted: routed.posted, replies: base.replies, ids: { review: fresh.filter(x => x.kind === 'review').map(x => x.id), issue: fresh.filter(x => x.kind === 'issue').map(x => x.id) } }),
+      a = await ag(latePrompt({ posted: routed.posted, replies: base.replies, ids: { review: fresh.filter(x => x.kind === 'review').map(x => x.id), issue: fresh.filter(x => x.kind === 'issue').map(x => x.id) }, threads }),
         { label: 'late', phase: 'Review', ...tier('sonnet'), schema: LATE })
     } catch { a = null }
     if (!isObj(a)) return { ...ok, checked: args.late.at, late: { checked: args.late.at, comments: fresh.length, error: 'the late agent returned nothing, so its comments are read next round' } }
