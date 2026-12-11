@@ -104,7 +104,7 @@ t('the script writes pr.json and prints args with metadata only', () => {
   const out = sh(['7', 'o/r', 'seb', 'seb'])
   assert.equal(out.status, 0, out.stderr)
   const args = JSON.parse(out.stdout)
-  assert.deepEqual(Object.keys(args), ['pr', 'since', 'rounds', 'threads', 'paths', 'logins', 'reviewer', 'codex'])
+  assert.deepEqual(Object.keys(args), ['pr', 'since', 'rounds', 'threads', 'paths', 'logins', 'reviewer', 'codex', 'robustness'])
   for (const t of ['BODY-TEXT', 'CONVO-TEXT', 'DESC-TEXT', 'Round 1: full review']) assert.ok(!out.stdout.includes(t), t)
   assert.deepEqual(args.paths, { pr: '.dev-work/pr.json', design: '' })
   assert.deepEqual(args.rounds.length, 1)   // the stranger's unmarked review is in pr.json only
@@ -152,6 +152,12 @@ t('bot accounts appear in args under the login GraphQL gives them', () => {
 
 t('paths.design names the design when the skill copied one', () => {
   assert.equal(argsOf(setup({ design: 'D' }).sh(['7', 'o/r', 'seb', 'seb'])).paths.design, '.dev-work/design.md')
+})
+
+t('the snapshot reads the robustness line and defaults to production', () => {
+  assert.equal(argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb'])).robustness, 'production')
+  assert.equal(argsOf(setup({ design: '# D\n\nRobustness: personal\n' }).sh(['7', 'o/r', 'seb', 'seb'])).robustness, 'personal')
+  assert.equal(argsOf(setup({ design: 'Uses `Robustness: prototype | personal | production`.\n' }).sh(['7', 'o/r', 'seb', 'seb'])).robustness, 'production')
 })
 
 t('a gh failure exits non-zero with the error and prints nothing', () => {

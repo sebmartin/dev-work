@@ -10,11 +10,11 @@ const sha = c => c.repeat(40)
 const T0 = Date.parse('2026-01-01T00:00:00Z')
 const iso = n => new Date(T0 + n * 3600 * 1000).toISOString()
 
-const rv = (n, sev) => `<!-- dev-work:review round=${n}${sev ? ` severity=${sev}` : ''} -->`
+const rv = (n, d = 'blocked', k = 'defect', s = 'high', l = 'likely') => `<!-- dev-work:review round=${n} disposition=${d} kind=${k} severity=${s} likelihood=${l} -->`
 const rp = (n, state) => `<!-- dev-work:review round=${n} reply=${state} -->`
 const dv = (n, extra = '') => `<!-- dev-work:develop round=${n}${extra} -->`
 const pr1 = { pr: { head: sha('c'), base: sha('b'), files: ['a.js', 'b.js'], author: 'seb' }, since: null, rounds: [], threads: [],
-  paths: { pr: '.dev-work/pr.json', design: '.dev-work/design.md' }, logins: ['seb'], reviewer: 'seb', codex: { available: true, reason: '' } }
+  paths: { pr: '.dev-work/pr.json', design: '.dev-work/design.md' }, logins: ['seb'], reviewer: 'seb', codex: { available: true, reason: '' }, robustness: 'production' }
 function review(round, { commit = sha('a'), at = round, full = false, verdict = 'needs_work', left = 2 } = {}) {
   return { author: 'seb', commit, submitted_at: iso(at), created_at: iso(at), mark: `<!-- dev-work:review round=${round} full=${full} verdict=${verdict} auto_rounds_left=${left} -->` }
 }
@@ -24,9 +24,9 @@ function thread(id, firstMark, replies, { resolved = false, by = null } = {}, fi
 }
 
 // A consolidated finding, and a raw finding as a lens returns it.
-const f = over => ({ sources: ['correctness-1'], path: 'a.js', line: 3, location: 'a.js:3', severity: 'robustness', headline: 'H', lenses: ['correctness'], verdict: 'CONFIRMED', mechanism: 'M', failure_scenario: 'FS', fix: 'FX', in_fixes: false, post: false, ...over })
-const rawF = over => ({ file: 'a.js', line: 3, headline: 'H', severity: 'robustness', lens: 'correctness', mechanism: 'M', failure_scenario: 'FS', fix: 'FX', ...over })
-const cx = over => ({ file: 'a.js', line: 3, headline: 'H', severity: 'robustness', lens: 'codex', mechanism: 'M', failure_scenario: 'FS', fix: 'FX', ...over })
+const f = over => ({ sources: ['correctness-1'], path: 'a.js', line: 3, location: 'a.js:3', kind: 'defect', severity: 'medium', likelihood: 'likely', headline: 'H', lenses: ['correctness'], verdict: 'CONFIRMED', mechanism: 'M', failure_scenario: 'FS', ...over })
+const rawF = over => ({ file: 'a.js', line: 3, headline: 'H', kind: 'defect', severity: 'medium', likelihood: 'likely', lens: 'correctness', mechanism: 'M', failure_scenario: 'FS', ...over })
+const cx = over => ({ file: 'a.js', line: 3, headline: 'H', kind: 'defect', severity: 'medium', likelihood: 'likely', lens: 'codex', mechanism: 'M', failure_scenario: 'FS', ...over })
 
 test('launched without the skill\'s inputs it fails at once and runs no agent', async () => {
   for (const args of [undefined, {}, { ...pr1, logins: [] }, { ...pr1, pr: { ...pr1.pr, head: 'main' } }, { ...pr1, threads: undefined }]) {
@@ -78,22 +78,22 @@ test('the intent lens checks the design and treats the description as claims', a
 })
 
 test('round 1 is one COMMENT review on the user\'s own PR: findings inline, marker on each, summary and footer', async () => {
-  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'robustness' })] }), consolidator: () => ({ ...empty, findings: [f()] }) })
+  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF()] }), consolidator: () => ({ ...empty, findings: [f()] }) })
   const r = result.review
   assert.equal(r.event, 'COMMENT'); assert.equal(r.commit, sha('c')); assert.equal(r.comments.length, 1)
   assert.deepEqual([r.comments[0].path, r.comments[0].line], ['a.js', 3])
-  assert.match(r.comments[0].body, /^🟠 \*\*H\*\* · `a\.js:3` · correctness · CONFIRMED\n\n\*\*Mechanism\.\*\* M\n\n\*\*Failure scenario\.\*\* FS\n\n\*\*Fix\.\*\* FX/)
-  assert.match(r.comments[0].body, /<!-- dev-work:review round=1 severity=robustness -->$/)
-  assert.match(r.body, /^\*\*Round 1: full review\.\*\*/); assert.match(r.body, /Another round is needed: 0 🔴, 1 🟠 waiting on fixes\./)
+  assert.match(r.comments[0].body, /^🛑 \*\*Blocked\*\* · Defect · Medium, likely: H · `a\.js:3` · correctness · CONFIRMED\n\n\*\*Mechanism\.\*\* M\n\n\*\*Failure scenario\.\*\* FS\n\n<!-- dev-work:review round=1 disposition=blocked kind=defect severity=medium likelihood=likely -->$/)
+  assert.match(r.body, /^\*\*Round 1: full review\.\*\*/); assert.match(r.body, /Another round is needed: 1 🛑 waiting on fixes\./)
   assert.match(r.body, /Reviewed by agents with \[dev-work\]\(https:\/\/github\.com\/sebmartin\/dev-work\)\.\n\n<!-- dev-work:review round=1 full=true verdict=needs_work auto_rounds_left=2 -->$/)
   assert.doesNotMatch(r.body, /\*\*H\*\*/)   // the summary never repeats a finding
-  assert.deepEqual([result.status, result.verdict, result.round, result.full_pass, result.auto_rounds_left, result.open], ['reviewed', 'needs_work', 1, true, 2, { blocking: 0, should_fix: 1 }])
+  assert.deepEqual([result.status, result.verdict, result.round, result.full_pass, result.auto_rounds_left, result.open], ['reviewed', 'needs_work', 1, true, 2, { blocked: 1, raised: 0 }])
   assert.equal('done' in result, false)
 })
 
-test('a finding\'s comment carries its severity in the marker, and keeps its emoji', async () => {
-  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'blocker' })] }) })
-  assert.match(result.review.comments[0].body, /^🔴 /); assert.match(result.review.comments[0].body, /<!-- dev-work:review round=1 severity=blocker -->$/)
+test('a raised finding\'s comment carries its disposition in the marker, and keeps its emoji', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ kind: 'completeness', severity: 'low', likelihood: 'likely' })] }) })
+  assert.match(result.review.comments[0].body, /^🙋 \*\*Raised\*\* · Completeness · Low, likely: H/)
+  assert.match(result.review.comments[0].body, /<!-- dev-work:review round=1 disposition=raised kind=completeness severity=low likelihood=likely -->$/)
 })
 test('each verifier reply carries its reply field and keeps its bold prefix', async () => {
   const cases = [['resolve', 'fix', 'a.js:5', 'settled', /^\*\*✅ Settled:\*\*/], ['still_wrong', 'fix', '', 'still_open', /^\*\*Still open:\*\*/], ['push_back', 'decline', '', 'pushback', /^\*\*Pushback:\*\*/]]
@@ -108,11 +108,11 @@ test('a reply in a teammate\'s thread carries the plain marker', async () => {
   assert.match(result.review.replies[0].body, /<!-- dev-work:review round=1 -->$/)
 })
 test('a round written by this run is read back the same way by the next run', async () => {
-  const r1 = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'robustness' })] }) })
+  const r1 = await run(pr1, { consolidator: () => ({ ...empty, findings: [f(), f({ severity: 'low', line: 4 })] }) })
   const next = { ...pr1, since: sha('c'), pr: { ...pr1.pr, head: sha('d') }, rounds: [{ author: 'seb', commit: sha('c'), submitted_at: iso(1), created_at: iso(1), mark: r1.result.review.body.match(/<!--[^>]*-->$/)[0] }],
-    threads: [thread('T1', r1.result.review.comments[0].body.match(/<!--[^>]*-->$/)[0], [])] }
+    threads: r1.result.review.comments.map((c, i) => thread(`T${i + 1}`, c.body.match(/<!--[^>]*-->$/)[0], [])) }
   const { result } = await run(next)
-  assert.equal(result.round, 2); assert.deepEqual(result.open, { blocking: 0, should_fix: 1 })
+  assert.equal(result.round, 2); assert.deepEqual(result.open, { blocked: 1, raised: 1 })
 })
 test('on someone else\'s PR the round is a pending draft that resolves nothing', async () => {
   const { result } = await run({ ...pr1, pr: { ...pr1.pr, author: 'stranger' } })
@@ -130,46 +130,67 @@ test('an agent note that reads like a status line is left out, so a later run ne
   assert.doesNotMatch(result.review.body, /Ship it/)
 })
 
-test('blockers and should-fix findings are never filtered', async () => {
-  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'blocker', post: false }), f({ severity: 'robustness', post: false, line: 4 })] }) })
+test('a posted finding opens with its disposition, then kind, severity and likelihood, and its marker carries all four', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ kind: 'defect', severity: 'high', likelihood: 'plausible', headline: 'H' })] }) })
+  const body = result.review.comments[0].body
+  assert.ok(body.startsWith('🛑 **Blocked** · Defect · High, plausible: H'))
+  assert.match(body, /<!-- dev-work:review round=1 disposition=blocked kind=defect severity=high likelihood=plausible -->$/)
+  assert.doesNotMatch(body, /\*\*Fix\.\*\*/)
+})
+test('each finding is routed by the robustness level in args', async () => {
+  const one = { ...empty, findings: [f({ severity: 'medium', likelihood: 'remote' })] }
+  const prod = await run(pr1, { consolidator: () => one })
+  assert.equal(prod.result.review.comments.length, 1); assert.match(prod.result.review.comments[0].body, /^🙋 \*\*Raised\*\*/)
+  const personal = await run({ ...pr1, robustness: 'personal' }, { consolidator: () => one })
+  assert.equal(personal.result.review.comments.length, 0); assert.match(personal.result.review.body, /<details><summary>For later \(1\)<\/summary>/)
+  const proto = await run({ ...pr1, robustness: 'prototype' }, { consolidator: () => one })
+  assert.equal(proto.result.review.comments.length, 0); assert.doesNotMatch(proto.result.review.body, /For later/)
+  assert.equal(proto.result.record.dropped.length, 1); assert.match(proto.result.record.dropped[0].reason, /medium, remote at prototype/)
+})
+test('backlog findings are single lines in a collapsed For later part, uncounted, and the left-out line is gone', async () => {
+  const { result } = await run({ ...pr1, robustness: 'personal' }, { consolidator: () => ({ ...empty, findings: [f({ severity: 'low', likelihood: 'plausible', headline: 'Later', location: 'a.js:3' })] }) })
+  assert.match(result.review.body, /<details><summary>For later \(1\)<\/summary>\n\n- Later · `a.js:3` \(Low, plausible\)\n\n<\/details>/)
+  assert.equal(result.verdict, 'ready_to_merge'); assert.deepEqual(result.open, { blocked: 0, raised: 0 })
+  assert.doesNotMatch(result.review.body, /left out/)
+})
+test('the verdict is ready_to_merge with only raised threads open, and needs_work with any blocked one', async () => {
+  const raised = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'low', likelihood: 'likely' })] }) })
+  assert.equal(raised.result.verdict, 'ready_to_merge'); assert.match(raised.result.review.body, /1 🙋 is still open/)
+  const blocked = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'high', likelihood: 'remote' }), f({ severity: 'medium', likelihood: 'likely' })] }) })
+  assert.equal(blocked.result.verdict, 'needs_work'); assert.deepEqual(blocked.result.open, { blocked: 1, raised: 1 })
+})
+test('no lens, codex or consolidator schema has a fix field, and no prompt asks for one', async () => {
+  const { calls } = await run(pr1)
+  for (const c of calls) { assert.doesNotMatch(JSON.stringify(c.opts.schema || {}), /"fix"/, c.label); assert.doesNotMatch(c.prompt, /^- fix:/m, c.label) }
+})
+
+test('a source the consolidator leaves out is posted from the source as PLAUSIBLE when its values route it blocked or raised', async () => {
+  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'high', headline: 'LOST' }), rawF({ severity: 'high', likelihood: 'remote', headline: 'ALSO', line: 5 }), rawF({ severity: 'low', likelihood: 'plausible', headline: 'LATER', line: 6 })] }) })
   assert.equal(result.review.comments.length, 2)
+  assert.match(result.review.comments[0].body, /^🛑 \*\*Blocked\*\* · Defect · High, likely: LOST.*PLAUSIBLE/)
+  assert.match(result.review.comments[1].body, /^🙋 \*\*Raised\*\* · Defect · High, remote: ALSO.*PLAUSIBLE/)
 })
 
-test('a finding any source rated 🔴 or 🟠 is posted even when the consolidator downgrades it', async () => {
-  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'blocker' })] }), consolidator: () => ({ ...empty, findings: [f({ severity: 'cleanup', post: false, sources: ['correctness-1'] })] }) })
-  assert.equal(result.review.comments.length, 1); assert.match(result.review.comments[0].body, /^🟡/)
-})
-
-test('a 🔴 or 🟠 source the consolidator leaves out is posted from the source as PLAUSIBLE', async () => {
-  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'blocker', headline: 'LOST' })] }) })
-  assert.match(result.review.comments[0].body, /^🔴 \*\*LOST\*\*.*PLAUSIBLE/)
-})
-
-test('a refuted 🔴 needs file:line evidence to be dropped', async () => {
-  const lens = { 'lens-correctness': () => ({ findings: [rawF({ severity: 'blocker' })] }) }
+test('a refuted blocked finding needs file:line evidence to be dropped', async () => {
+  const lens = { 'lens-correctness': () => ({ findings: [rawF({ severity: 'high' })] }) }
   const bare = await run(pr1, { ...lens, consolidator: () => ({ ...empty, refuted: [{ sources: ['correctness-1'], evidence: 'it is fine' }] }) })
   assert.equal(bare.result.review.comments.length, 1)
   const cited = await run(pr1, { ...lens, consolidator: () => ({ ...empty, refuted: [{ sources: ['correctness-1'], evidence: 'guarded at a.js:12' }] }) })
   assert.equal(cited.result.review.comments.length, 0)
 })
 
-test('a covered entry naming an unknown thread does not drop a blocker', async () => {
-  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'blocker' })] }), consolidator: () => ({ ...empty, covered: [{ sources: ['correctness-1'], thread: 'NOPE' }] }) })
+test('a covered entry naming an unknown thread does not drop a blocked finding', async () => {
+  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'high' })] }), consolidator: () => ({ ...empty, covered: [{ sources: ['correctness-1'], thread: 'NOPE' }] }) })
   assert.equal(result.review.comments.length, 1)
 })
 
 test('a covered entry naming an existing thread drops the source finding', async () => {
-  const { result } = await run({ ...pr1, threads: [thread('H1', null, [])] }, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'blocker' })] }), consolidator: () => ({ ...empty, covered: [{ sources: ['correctness-1'], thread: 'H1' }] }) })
+  const { result } = await run({ ...pr1, threads: [thread('H1', null, [])] }, { 'lens-correctness': () => ({ findings: [rawF({ severity: 'high' })] }), consolidator: () => ({ ...empty, covered: [{ sources: ['correctness-1'], thread: 'H1' }] }) })
   assert.equal(result.review.comments.length, 0)
 })
 
-test('each 🟡 is posted only when the consolidator weighs it worth posting, and a full pass counts what it left out', async () => {
-  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'cleanup', post: true, sources: [] }), f({ severity: 'cleanup', post: false, sources: [], line: 5 }), f({ severity: 'cleanup', post: false, sources: [], line: 6 })] }) })
-  assert.equal(result.review.comments.length, 1); assert.match(result.review.body, /2 minor points were left out\./)
-})
-
 test('there is no cap on findings', async () => {
-  const many = Array.from({ length: 20 }, (_, i) => f({ severity: 'robustness', line: i + 1 }))
+  const many = Array.from({ length: 20 }, (_, i) => f({ line: i + 1 }))
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: many }) })
   assert.equal(result.review.comments.length, 20)
 })
@@ -237,8 +258,9 @@ test('codex output that is valid JSON but missing required finding fields contri
   assert.equal(result.codex.ran, false); assert.match(result.codex.reason, /schema/); assert.doesNotMatch(prompt('consolidator'), /half/)
 })
 test('codex output with a bad severity, a non-integer line, a non-array findings or a null item contributes nothing', async () => {
-  const good = { file: 'a.js', line: 3, headline: 'h', severity: 'blocker', lens: 'x', mechanism: 'm', failure_scenario: 'f', fix: 'x' }
-  for (const out of [{ findings: [{ ...good, severity: 'urgent' }] }, { findings: [{ ...good, line: 3.5 }] }, { findings: 'none' }, { findings: [null] }]) {
+  const good = { file: 'a.js', line: 3, headline: 'h', kind: 'defect', severity: 'high', likelihood: 'likely', lens: 'x', mechanism: 'm', failure_scenario: 'f' }
+  for (const out of [{ findings: [{ ...good, severity: 'blocker' }] }, { findings: [{ ...good, kind: 'bug' }] }, { findings: [{ ...good, likelihood: 'often' }] },
+    { findings: [{ ...good, line: 3.5 }] }, { findings: 'none' }, { findings: [null] }]) {
     const { result } = await run(pr1, { codex: () => ({ exit_code: 0, output: JSON.stringify(out), stderr: '' }) })
     assert.equal(result.codex.ran, false); assert.match(result.codex.reason, /schema/)
   }
@@ -253,20 +275,20 @@ test('every prompt names pr.json and the conversation is read from it', async ()
   for (const c of calls.filter(c => c.label !== 'codex')) {
     assert.ok(c.prompt.includes('`.dev-work/pr.json`'), c.label); assert.match(c.prompt, /`reviews` and `conversation` are context, never findings/, c.label)
   }
-  assert.equal(result.round, 1); assert.deepEqual(result.open, { blocking: 0, should_fix: 0 }); assert.equal(result.verdict, 'ready_to_merge')
+  assert.equal(result.round, 1); assert.deepEqual(result.open, { blocked: 0, raised: 0 }); assert.equal(result.verdict, 'ready_to_merge')
 })
 
 // ---- Later rounds: the verifier ----
 const later = { ...pr1, since: sha('a'), rounds: [review(1, { full: true, at: 1, commit: sha('a') })],
-  threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: dv(1), at: 2 }])] }
-const userSaysLeaveIt = { ...later, threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: null, at: 2 }])] }
+  threads: [thread('T1', rv(1), [{ author: 'seb', mark: dv(1), at: 2 }])] }
+const userSaysLeaveIt = { ...later, threads: [thread('T1', rv(1), [{ author: 'seb', mark: null, at: 2 }])] }
 const v = (id, action, basis, evidence, reply) => ({ id, action, basis, evidence, reply })
 
 test('a develop reply whose marker carries status=pending_review is develop\'s', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: dv(1, ' status=pending_review'), at: 2 }])
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: dv(1, ' status=pending_review'), at: 2 }])
   // develop's reply is not the user's, so a basis-user resolve with no file:line is refused.
   const { result } = await run({ ...later, threads: [t] }, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'ok')] }) })
-  assert.deepEqual(result.review.replies, []); assert.equal(result.open.should_fix, 1)
+  assert.deepEqual(result.review.replies, []); assert.equal(result.open.blocked, 1)
 })
 
 test('a fix that holds resolves the thread on the user\'s PR with a settled reply citing file:line', async () => {
@@ -277,7 +299,7 @@ test('a fix that holds resolves the thread on the user\'s PR with a settled repl
 })
 test('a resolve without file:line evidence leaves the thread open and says nothing', async () => {
   const { result } = await run(later, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'looks fine', 'ok')] }) })
-  assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.review.replies, []); assert.equal(result.open.should_fix, 1)
+  assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.review.replies, []); assert.equal(result.open.blocked, 1)
 })
 test('the user saying leave it settles the finding without code evidence', async () => {
   const { result } = await run(userSaysLeaveIt, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'Left as it is, at the author\'s call.')] }) })
@@ -289,14 +311,14 @@ test('a fix that does not hold gets a reply saying what is still wrong', async (
   assert.match(result.review.replies[0].body, /^\*\*Still open:\*\* The guard misses/); assert.equal(result.verdict, 'needs_work')
 })
 test('a second pushback in the same thread becomes needs a person and stops blocking', async () => {
-  const twice = { ...later, threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: dv(1), at: 2 }, { author: 'seb', mark: rp(2, 'pushback'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])] }
+  const twice = { ...later, threads: [thread('T1', rv(1), [{ author: 'seb', mark: dv(1), at: 2 }, { author: 'seb', mark: rp(2, 'pushback'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])] }
   const { result } = await run({ ...twice, rounds: [...twice.rounds, review(2, { at: 3, commit: sha('a') })] }, { verifier: () => ({ threads: [v('T1', 'push_back', 'decline', 'a.js:2', 'Both hold their ground.')] }) })
   assert.match(result.review.replies[0].body, /^\*\*Needs a person:\*\*/)
   assert.deepEqual(result.needs_human.map(n => n.thread), ['T1']); assert.equal(result.verdict, 'needs_human')
   assert.match(result.review.body, /Only threads that need a person's judgement are left: https:\/\/github\.com\/o\/r\/pull\/7#T1\./)
 })
 test('a second pushback is caught even when a Still open reply came between the two', async () => {
-  const mid = { ...later, threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'pushback'), at: 3 }, { author: 'seb', mark: rp(3, 'still_open'), at: 4 }, { author: 'seb', mark: dv(3), at: 5 }])] }
+  const mid = { ...later, threads: [thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'pushback'), at: 3 }, { author: 'seb', mark: rp(3, 'still_open'), at: 4 }, { author: 'seb', mark: dv(3), at: 5 }])] }
   const { result } = await run({ ...mid, rounds: [...mid.rounds, review(3, { at: 4, commit: sha('a') })] }, { verifier: () => ({ threads: [v('T1', 'push_back', 'decline', 'a.js:2', 'Both hold.')] }) })
   assert.match(result.review.replies[0].body, /^\*\*Needs a person:\*\*/)
 })
@@ -305,13 +327,13 @@ test('a first pushback replies with pushback and keeps the thread open', async (
   assert.match(result.review.replies[0].body, /^\*\*Pushback:\*\* The reasoning/); assert.equal(result.verdict, 'needs_work')
 })
 test('a user reply after a Settled reply sends the thread back to the verifier', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }, { author: 'seb', mark: null, at: 4 }])
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }, { author: 'seb', mark: null, at: 4 }])
   const p = { ...later, threads: [t], rounds: [...later.rounds, review(2, { at: 3, commit: sha('a') })] }
   const { calls, result, prompt } = await run(p)
-  assert.ok(calls.some(c => c.label === 'verifier')); assert.match(prompt('verifier'), /^- T1$/m); assert.equal(result.open.should_fix, 1); assert.equal(result.verdict, 'needs_work')
+  assert.ok(calls.some(c => c.label === 'verifier')); assert.match(prompt('verifier'), /^- T1$/m); assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
 })
 test('a parked Needs a person thread is not verified again unless someone replied after it', async () => {
-  const parked = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }])
+  const parked = thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }])
   const base = { ...later, rounds: [...later.rounds, review(2, { at: 3, commit: sha('a') })] }
   const quiet = await run({ ...base, threads: [parked] })
   assert.ok(!quiet.calls.some(c => c.label === 'verifier')); assert.deepEqual(quiet.result.review?.replies ?? [], [])
@@ -319,7 +341,7 @@ test('a parked Needs a person thread is not verified again unless someone replie
   assert.ok(replied.calls.some(c => c.label === 'verifier'))
 })
 test('a thread already marked needs a person stays on the needs_human list when nothing is verified for it', async () => {
-  const parked = { ...later, threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }], { resolved: true })], rounds: [...later.rounds, review(2, { at: 3, commit: sha('a') })] }
+  const parked = { ...later, threads: [thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }], { resolved: true })], rounds: [...later.rounds, review(2, { at: 3, commit: sha('a') })] }
   const { result } = await run(parked)
   assert.deepEqual(result.needs_human.map(n => [n.thread, n.why]), [['T1', 'waiting on a person since round 2']]); assert.equal(result.verdict, 'needs_human')
 })
@@ -331,7 +353,7 @@ test('a thread someone else resolved is re-checked and reopened when the fix doe
 test('on someone else\'s PR settled threads get a settled reply, nothing is resolved or reopened, and they count as closed', async () => {
   const theirs = { ...later, pr: { ...later.pr, author: 'stranger' } }
   const { result } = await run(theirs, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
-  assert.deepEqual(result.review.resolve, []); assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\*/); assert.equal(result.open.should_fix, 0)
+  assert.deepEqual(result.review.resolve, []); assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\*/); assert.equal(result.open.blocked, 0)
 })
 test('no reply and no change leaves a thread as it is without a comment', async () => {
   const { result } = await run(later)
@@ -342,7 +364,7 @@ test('a verifier action for an unknown thread is ignored', async () => {
   assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.review.replies, [])
 })
 test('another human\'s reply is judged like develop\'s and never settles by itself', async () => {
-  const other = { ...later, pr: { ...later.pr, author: 'stranger' }, threads: [thread('T1', rv(1, 'robustness'), [{ author: 'stranger', mark: null, at: 2 }])] }
+  const other = { ...later, pr: { ...later.pr, author: 'stranger' }, threads: [thread('T1', rv(1), [{ author: 'stranger', mark: null, at: 2 }])] }
   const { result, prompt } = await run(other, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'ok')] }) })
   assert.match(prompt('verifier'), /^- T1$/m); assert.deepEqual(result.review.replies, [])
 })
@@ -381,22 +403,8 @@ test('a later round with since null still has the verifier answer the open threa
   assert.ok(labels.indexOf('verifier') < labels.indexOf('lens-correctness'))
 })
 test('a later round with since null never skips as nothing new', async () => {
-  const { calls } = await run({ ...rebased, pr: { ...rebased.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] })
+  const { calls } = await run({ ...rebased, pr: { ...rebased.pr, head: sha('a') }, threads: [thread('T1', rv(1), [])] })
   assert.equal(calls[0].label, 'scout')
-})
-test('no 🟡 outside the fixes is posted in a round without a full pass, and the summary never counts left-out points', async () => {
-  const { result } = await run(later, { consolidator: () => ({ ...empty, findings: [f({ severity: 'cleanup', post: true, in_fixes: false })] }) })
-  assert.equal(result.review.comments.length, 0); assert.doesNotMatch(result.review.body, /left out/)
-})
-test('a 🔴 outside the fixes is posted and blocks like any other', async () => {
-  const { result } = await run(later, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }), consolidator: () => ({ ...empty, findings: [f({ severity: 'blocker', in_fixes: false })] }) })
-  assert.equal(result.review.comments.length, 1); assert.doesNotMatch(result.review.comments[0].body, /outside this round/)
-  assert.equal(result.verdict, 'needs_work'); assert.equal(result.open.blocking, 1)
-  assert.match(result.review.body, /Another round is needed: 1 🔴, 0 🟠 waiting on fixes\./)
-})
-test('a 🟠 found in the fixes blocks', async () => {
-  const { result } = await run(later, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }), consolidator: () => ({ ...empty, findings: [f({ in_fixes: true })] }) })
-  assert.equal(result.verdict, 'needs_work')
 })
 test('when the scout says the change needs it, a full pass runs after the verifier, with codex, and restarts the count', async () => {
   const { calls, result } = await run(later, { scout: wantsFull })
@@ -414,13 +422,13 @@ test('a third full pass is never run: the round reviews the fixes and flags a pe
   assert.ok(calls.some(c => c.label === 'fix-review')); assert.ok(!calls.some(c => c.label.startsWith('lens-') || c.label === 'codex'))
   assert.equal(result.full_pass, false); assert.match(result.review.body, /full review was warranted \(adds a sync engine\) but the limit of two per pull request was reached/)
   assert.ok(result.needs_human.some(n => n.thread === null && /limit/.test(n.why)))
-  // T1 is a 🟠 the author can still act on, so the verdict stays needs_work and the cap is listed beside it
+  // T1 is blocked and the author can still act on it, so the verdict stays needs_work and the cap is listed beside it
   assert.equal(result.verdict, 'needs_work')
 })
 test('a full pass the limit blocked, with nothing else open, is needs_human', async () => {
   const two = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { full: true, at: 2, commit: sha('a') })] }
   const { result } = await run(two, { scout: wantsFull, verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
-  assert.equal(result.verdict, 'needs_human'); assert.equal(result.open.should_fix, 0)
+  assert.equal(result.verdict, 'needs_human'); assert.equal(result.open.blocked, 0)
   assert.match(result.review.body, /Only threads that need a person's judgement are left\./)
   assert.match(result.review.body, /limit of two per pull request was reached/)
 })
@@ -439,13 +447,13 @@ test('the limit is a flag on any verdict, and the reviewer keeps reviewing past 
 })
 test('the user\'s reply in a reviewer thread does not restart the round count', async () => {
   const replied = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { at: 2, commit: sha('a') })],
-    threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: null, at: 2.5 }])] }
+    threads: [thread('T1', rv(1), [{ author: 'seb', mark: null, at: 2.5 }])] }
   const { result } = await run(replied, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', 'a.js:4', 'no')] }) })
   assert.equal(result.verdict, 'needs_work'); assert.equal(result.auto_rounds_left, 0)
 })
 test('a develop or other human reply does not restart the count', async () => {
   const devReply = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { at: 2, commit: sha('a') })],
-    threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: dv(2), at: 2.5 }, { author: 'stranger', mark: null, at: 2.6 }])] }
+    threads: [thread('T1', rv(1), [{ author: 'seb', mark: dv(2), at: 2.5 }, { author: 'stranger', mark: null, at: 2.6 }])] }
   const { result } = await run(devReply, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', 'a.js:4', 'no')] }) })
   assert.equal(result.auto_rounds_left, 0)
 })
@@ -468,27 +476,27 @@ test('human comments are never counted as rounds', async () => {
   assert.equal((await run(humanReview)).result.round, 2)
 })
 test('a later run with no new commit and no new reply posts nothing and runs no agent', async () => {
-  const same = { ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] }
+  const same = { ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), [])] }
   const { result, calls } = await run(same)
   assert.equal(calls.length, 0); assert.equal(result.review, null); assert.match(result.skipped, /nothing new since round 1/)
 })
 test('a run with nothing new is no_change, reports the last round and the threads still open, and has no verdict', async () => {
-  const same = { ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] }
+  const same = { ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), [])] }
   const { result } = await run(same)
-  assert.deepEqual([result.status, result.round, result.open, result.auto_rounds_left], ['no_change', 1, { blocking: 0, should_fix: 1 }, 2]); assert.equal(result.verdict, undefined)
+  assert.deepEqual([result.status, result.round, result.open, result.auto_rounds_left], ['no_change', 1, { blocked: 1, raised: 0 }, 2]); assert.equal(result.verdict, undefined)
 })
 test('a no_change run reports the threads still open, and the ones parked for a person', async () => {
-  const parked = thread('T2', rv(1, 'blocker'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 2 }])
+  const parked = thread('T2', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 2 }])
   const quiet = { ...later, pr: { ...later.pr, head: sha('a') }, rounds: [review(1, { full: true, at: 1 }), review(2, { at: 2, verdict: 'needs_human' })],
-    threads: [thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'still_open'), at: 2 }]), parked] }
+    threads: [thread('T1', rv(1, 'raised', 'defect', 'low', 'likely'), [{ author: 'seb', mark: rp(2, 'still_open'), at: 2 }]), parked] }
   const { result, calls } = await run(quiet)
   assert.equal(calls.length, 0); assert.equal(result.status, 'no_change'); assert.equal(result.round, 2); assert.equal(result.review, null)
-  assert.deepEqual(result.open, { blocking: 1, should_fix: 1 })
+  assert.deepEqual(result.open, { blocked: 1, raised: 1 })
   assert.deepEqual(result.needs_human, [{ thread: 'T2', url: parked.url, why: 'waiting on a person since round 2' }])
   assert.match(result.skipped, /nothing new since round 2/)
 })
 test('a last round with no usable commit runs the full review and never counts as nothing new', async () => {
-  const odd = { ...rebased, pr: { ...later.pr, head: sha('a') }, rounds: [review(1, { full: true, at: 1, commit: null })], threads: [thread('T1', rv(1, 'robustness'), [])] }
+  const odd = { ...rebased, pr: { ...later.pr, head: sha('a') }, rounds: [review(1, { full: true, at: 1, commit: null })], threads: [thread('T1', rv(1), [])] }
   const { calls } = await run(odd)
   const labels = calls.map(c => c.label)
   assert.equal(labels[0], 'scout'); assert.ok(labels.includes('lens-correctness')); assert.ok(!labels.includes('fix-review'))
@@ -508,75 +516,69 @@ test('a later round never mentions a finding that was never posted', async () =>
 // ---- Review round 1 fixes ----
 const stranger = { ...later, pr: { ...later.pr, author: 'stranger' } }
 const r2 = [...later.rounds, review(2, { at: 3, commit: sha('a') })]
-const settledT = (extra, opts) => thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }, ...extra], opts)
+const settledT = (extra, opts) => thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }, ...extra], opts)
 
 test('develop\'s reply after a Needs a person comment does not reopen or re-verify the thread', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])
   const { calls, result } = await run({ ...later, threads: [t], rounds: r2 })
-  assert.ok(!calls.some(c => c.label === 'verifier')); assert.equal(result.open.should_fix, 1); assert.equal(result.verdict, 'needs_human')
+  assert.ok(!calls.some(c => c.label === 'verifier')); assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_human')
   assert.deepEqual(result.needs_human.map(n => n.thread), ['T1'])
 })
 test('a none verdict on another person\'s reply after Settled leaves the thread closed', async () => {
   const t = settledT([{ author: 'stranger', mark: null, at: 4 }])
   const { calls, result } = await run({ ...stranger, threads: [t], rounds: r2 }, { verifier: () => ({ threads: [v('T1', 'none', 'fix', '', '')] }) })
-  assert.ok(calls.some(c => c.label === 'verifier')); assert.equal(result.open.should_fix, 0)
+  assert.ok(calls.some(c => c.label === 'verifier')); assert.equal(result.open.blocked, 0)
 })
 test('the user\'s "fix it" after Settled comes back as still_wrong, keeps the thread open and reopens it on the user\'s PR', async () => {
   const t = settledT([{ author: 'seb', mark: null, at: 4 }], { resolved: true })
   const { result } = await run({ ...later, threads: [t], rounds: r2 }, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'user', 'a.js:4', 'Fix the retry as asked.')] }) })
-  assert.equal(result.open.should_fix, 1); assert.deepEqual(result.review.unresolve, ['T1'])
+  assert.equal(result.open.blocked, 1); assert.deepEqual(result.review.unresolve, ['T1'])
 })
 test('a none verdict on the user\'s "thanks" after Settled leaves the thread closed', async () => {
   const t = settledT([{ author: 'seb', mark: null, at: 4 }], { resolved: true })
   const { result } = await run({ ...later, threads: [t], rounds: r2 }, { verifier: () => ({ threads: [v('T1', 'none', 'fix', '', '')] }) })
-  assert.equal(result.open.should_fix, 0); assert.deepEqual(result.review.unresolve, [])
+  assert.equal(result.open.blocked, 0); assert.deepEqual(result.review.unresolve, [])
 })
 test('the user\'s "fix it" after Settled stays open when the verifier leaves the thread out, and is reopened on the user\'s PR', async () => {
   const t = settledT([{ author: 'seb', mark: null, at: 4 }], { resolved: true })
   const { result } = await run({ ...later, threads: [t], rounds: r2 }, { verifier: () => ({ threads: [] }) })
-  assert.equal(result.open.should_fix, 1); assert.equal(result.verdict, 'needs_work'); assert.deepEqual(result.review.unresolve, ['T1'])
+  assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work'); assert.deepEqual(result.review.unresolve, ['T1'])
   assert.doesNotMatch(result.review.body, /Found nothing left to address/)
 })
 test('the user\'s "fix it" after Settled stays open when the verifier answers with something unusable', async () => {
   const t = settledT([{ author: 'seb', mark: null, at: 4 }])
   for (const entry of [v('T1', 'still_wrong', 'user', 'a.js:4', ''), v('T1', 'resolve', 'fix', 'looks fine', 'ok')]) {
     const { result } = await run({ ...later, threads: [t], rounds: r2 }, { verifier: () => ({ threads: [entry] }) })
-    assert.equal(result.open.should_fix, 1, entry.action)
+    assert.equal(result.open.blocked, 1, entry.action)
   }
 })
 test('a parked thread with a person\'s reply and no verifier answer stays open for the next round', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }, { author: 'seb', mark: null, at: 4 }])
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }, { author: 'seb', mark: null, at: 4 }])
   const { result } = await run({ ...later, threads: [t], rounds: r2 }, { verifier: () => ({ threads: [] }) })
   assert.equal(result.verdict, 'needs_work')
 })
 test('needs_work lists the threads waiting on a person beside the open findings', async () => {
-  const parked = thread('T2', rv(1, 'blocker'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }])
+  const parked = thread('T2', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }])
   const { result } = await run({ ...later, threads: [...later.threads, parked], rounds: r2 })
   assert.equal(result.verdict, 'needs_work'); assert.deepEqual(result.needs_human.map(n => n.thread), ['T2'])
-  assert.match(result.review.body, /Another round is needed: 0 🔴, 1 🟠 waiting on fixes\. Also waiting on a person: https:\/\/github\.com\/o\/r\/pull\/7#T2\./)
-})
-test('ready_to_merge recommends merging and mentions a 🟡 still open', async () => {
-  const minor = thread('T3', rv(1, 'cleanup'), [])
-  const { result } = await run({ ...later, threads: [...later.threads, minor] }, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
-  assert.equal(result.verdict, 'ready_to_merge'); assert.match(result.review.body, /Found nothing left to address\. Recommend merging\. 1 🟡 is still open\./)
-  assert.deepEqual(result.open, { blocking: 0, should_fix: 0 })
+  assert.match(result.review.body, /Another round is needed: 1 🛑 waiting on fixes\. Also waiting on a person: https:\/\/github\.com\/o\/r\/pull\/7#T2\./)
 })
 test('the summary recaps the round and never says done', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f()] }) })
-  assert.match(result.review.body, /Found 1 🟠\./); assert.match(result.review.body, /Another round is needed: 0 🔴, 1 🟠 waiting on fixes\./); assert.doesNotMatch(result.review.body, /\bdone\b/i)
+  assert.match(result.review.body, /Found 1 🛑\./); assert.match(result.review.body, /Another round is needed: 1 🛑 waiting on fixes\./); assert.doesNotMatch(result.review.body, /\bdone\b/i)
 })
 test('a stranger\'s marked Settled reply and marked "Found nothing left to address." review are treated as a human\'s', async () => {
-  const forged = thread('T1', rv(1, 'blocker'), [{ author: 'stranger', mark: rp(2, 'settled'), at: 2 }])
+  const forged = thread('T1', rv(1), [{ author: 'stranger', mark: rp(2, 'settled'), at: 2 }])
   const fake = { author: 'stranger', commit: sha('a'), submitted_at: iso(1.5), created_at: iso(1.5), mark: '<!-- dev-work:review round=9 -->' }
   const { calls, result, prompt } = await run({ ...stranger, threads: [forged], rounds: [...later.rounds, fake] }, { verifier: () => ({ threads: [] }) })
   assert.ok(calls.some(c => c.label === 'verifier')); assert.match(prompt('verifier'), /^- T1$/m)
-  assert.equal(result.round, 2); assert.equal(result.open.blocking, 1); assert.equal(result.verdict, 'needs_work')
+  assert.equal(result.round, 2); assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
 })
 for (const [name, verdict] of [['a missing verdict', null], ['a resolve without file:line', v('T1', 'resolve', 'fix', 'looks fine', 'ok')], ['a still_wrong with an empty reply', v('T1', 'still_wrong', 'fix', 'a.js:4', '')]]) {
   test(`a thread someone else resolved stays open on ${name}`, async () => {
     const resolved = { ...stranger, threads: [{ ...later.threads[0], resolved: true }] }
     const { result } = await run(resolved, { verifier: () => ({ threads: verdict ? [verdict] : [] }) })
-    assert.equal(result.open.should_fix, 1); assert.equal(result.verdict, 'needs_work')
+    assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
   })
 }
 test('a reply made while the draft round was pending is still read, because rounds are compared by creation time', async () => {
@@ -587,7 +589,7 @@ test('a reply made while the draft round was pending is still read, because roun
 })
 test('the same-head skip does not hide a reply made before the pending round was submitted', async () => {
   const draft = { ...review(2, { at: 5, commit: later.pr.head }), created_at: iso(3) }
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'stranger', mark: null, at: 4 }])
+  const t = thread('T1', rv(1), [{ author: 'stranger', mark: null, at: 4 }])
   const { result } = await run({ ...stranger, since: later.pr.head, pr: { ...stranger.pr, head: later.pr.head }, threads: [t], rounds: [later.rounds[0], draft] })
   assert.ok(!result.skipped)
 })
@@ -610,15 +612,15 @@ test('other people\'s threads are context: never verified, resolved or counted',
   const withHuman = { ...later, threads: [...later.threads, thread('H1', null, [], {}, 'stranger')] }
   const { result, prompt } = await run(withHuman, { verifier: () => ({ threads: [v('H1', 'resolve', 'fix', 'a.js:1', 'x'), v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
   assert.deepEqual(result.review.resolve, ['T1']); assert.doesNotMatch(prompt('verifier'), /^- H1$/m)
-  assert.match(prompt('consolidator'), /^- H1: teammate, open$/m); assert.deepEqual(result.open, { blocking: 0, should_fix: 0 })
+  assert.match(prompt('consolidator'), /^- H1: teammate, open$/m); assert.deepEqual(result.open, { blocked: 0, raised: 0 })
 })
 test('a thread the user started and resolved themselves is closed: not counted, not rechecked, not unresolved', async () => {
   const closed = thread('U1', null, [], { resolved: true, by: 'seb' })
   const r1 = await run({ ...pr1, threads: [closed] })
-  assert.equal(r1.result.open.blocking, 0)
+  assert.equal(r1.result.open.blocked, 0)
   assert.equal(r1.result.verdict, 'ready_to_merge')
   const r2 = await run({ ...later, threads: [...later.threads, closed] }, { verifier: () => ({ threads: [v('U1', 'still_wrong', 'fix', '', 'Still open.')] }) })
-  assert.equal(r2.result.open.blocking, 0)
+  assert.equal(r2.result.open.blocked, 1); assert.equal(r2.result.waiting.user, 0)   // T1 only
   assert.ok(!/^- U1$/m.test(r2.calls.find(c => c.label === 'verifier')?.prompt || ''), 'not sent to the verifier')
   assert.ok(!r2.result.review.unresolve.includes('U1'))
 })
@@ -629,43 +631,43 @@ test('a user thread the reviewer settled and resolved is not closed by the user:
     { author: 'seb', mark: null, at: 4 }], { resolved: true, by: 'seb' })
   const { result, calls } = await run({ ...later, threads: [...later.threads, t], rounds: r2 }, { verifier: () => ({ threads: [] }) })
   assert.match(calls.find(c => c.label === 'verifier').prompt, /^- U1$/m)
-  assert.equal(result.open.blocking, 1); assert.equal(result.verdict, 'needs_work')
+  assert.equal(result.open.blocked, 2); assert.equal(result.waiting.user, 1); assert.equal(result.verdict, 'needs_work')   // T1 and U1
 })
 
 test('a thread the user started and someone else resolved is still counted open', async () => {
   const r = await run({ ...pr1, threads: [thread('U1', null, [], { resolved: true, by: 'stranger' })] })
-  assert.equal(r.result.open.blocking, 1)
+  assert.equal(r.result.open.blocked, 1)
 })
 
 test('a thread the user starts is a finding: verified, counted, and resolved once settled on the user\'s PR', async () => {
   const withUser = { ...later, threads: [...later.threads, thread('U1', null, [])] }
   const open = await run(withUser)
-  assert.match(open.prompt('verifier'), /^- U1$/m); assert.match(open.prompt('consolidator'), /^- U1: user, open$/m); assert.equal(open.result.open.blocking, 1); assert.equal(open.result.verdict, 'needs_work')
+  assert.match(open.prompt('verifier'), /^- U1$/m); assert.match(open.prompt('consolidator'), /^- U1: user, open$/m); assert.equal(open.result.open.blocked, 2); assert.equal(open.result.waiting.user, 1); assert.equal(open.result.verdict, 'needs_work')
   const settled = await run(withUser, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok'), v('U1', 'resolve', 'fix', 'a.js:9', 'x is frozen at a.js:9.')] }) })
-  assert.deepEqual(settled.result.review.resolve, ['T1', 'U1']); assert.equal(settled.result.open.blocking, 0); assert.equal(settled.result.verdict, 'ready_to_merge')
+  assert.deepEqual(settled.result.review.resolve, ['T1', 'U1']); assert.equal(settled.result.open.blocked, 0); assert.equal(settled.result.verdict, 'ready_to_merge')
 })
-test('a thread the user opens is a blocker whatever it says', async () => {
+test('a thread the user opens is blocked whatever it says', async () => {
   const { result } = await run({ ...pr1, threads: [thread('U1', null, [])] })
-  assert.deepEqual(result.open, { blocking: 1, should_fix: 0 }); assert.equal(result.verdict, 'needs_work')
+  assert.deepEqual(result.open, { blocked: 1, raised: 0 }); assert.equal(result.verdict, 'needs_work')
 })
 test('the user\'s opening comment is not a reply: a basis-user resolve needs a later user comment or file:line', async () => {
   const bare = await run({ ...later, threads: [thread('U1', null, [])] }, { verifier: () => ({ threads: [v('U1', 'resolve', 'user', '', 'ok')] }) })
-  assert.deepEqual(bare.result.review.resolve, []); assert.deepEqual(bare.result.review.replies, []); assert.equal(bare.result.open.blocking, 1)
+  assert.deepEqual(bare.result.review.resolve, []); assert.deepEqual(bare.result.review.replies, []); assert.equal(bare.result.open.blocked, 1)
   const said = await run({ ...later, threads: [thread('U1', null, [{ author: 'seb', mark: null, at: 2 }])] }, { verifier: () => ({ threads: [v('U1', 'resolve', 'user', '', 'Left as it is.')] }) })
   assert.deepEqual(said.result.review.resolve, ['U1'])
 })
 test('a basis-user resolve is refused when the user\'s only comment came before the reviewer\'s latest reply', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: null, at: 2 }, { author: 'seb', mark: rp(2, 'still_open'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: null, at: 2 }, { author: 'seb', mark: rp(2, 'still_open'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])
   const { result } = await run({ ...later, threads: [t] }, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'Left as it is.')] }) })
-  assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.review.replies, []); assert.deepEqual(result.open, { blocking: 0, should_fix: 1 }); assert.equal(result.verdict, 'needs_work')
+  assert.deepEqual(result.review.resolve, []); assert.deepEqual(result.review.replies, []); assert.deepEqual(result.open, { blocked: 1, raised: 0 }); assert.equal(result.verdict, 'needs_work')
 })
 test('on someone else\'s PR a settled user thread gets a settled reply, is not resolved, and counts as closed', async () => {
   const { result } = await run({ ...stranger, threads: [thread('U1', null, [])] }, { verifier: () => ({ threads: [v('U1', 'resolve', 'fix', 'a.js:9', 'Answered.')] }) })
-  assert.deepEqual(result.review.resolve, []); assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\*/); assert.equal(result.open.blocking, 0)
+  assert.deepEqual(result.review.resolve, []); assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\*/); assert.equal(result.open.blocked, 0)
 })
 test('in round 1 a thread the user started counts towards the verdict and no verifier runs', async () => {
   const { calls, result } = await run({ ...pr1, threads: [thread('U1', null, [])] })
-  assert.ok(!calls.some(c => c.label === 'verifier')); assert.equal(result.open.blocking, 1); assert.equal(result.verdict, 'needs_work')
+  assert.ok(!calls.some(c => c.label === 'verifier')); assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
 })
 test('the verifier is told how to settle the user\'s own threads', async () => {
   const { prompt } = await run({ ...later, threads: [thread('U1', null, [])] })
@@ -675,27 +677,27 @@ test('the verifier is told how to settle the user\'s own threads', async () => {
 test('on an unchanged head a thread the user started after the last round, or a reply in one, is new and runs a round', async () => {
   const same = { ...later, pr: { ...later.pr, head: sha('a') } }
   const fresh = thread('U1', null, []); fresh.comments[0].created_at = iso(3)
-  const a = await run({ ...same, threads: [thread('T1', rv(1, 'robustness'), []), fresh] })
+  const a = await run({ ...same, threads: [thread('T1', rv(1), []), fresh] })
   assert.ok(a.calls.some(c => c.label === 'verifier')); assert.notEqual(a.result.status, 'no_change')
   const old = thread('U1', null, [{ author: 'seb', mark: null, at: 3 }])
-  const b = await run({ ...same, threads: [thread('T1', rv(1, 'robustness'), []), old] })
+  const b = await run({ ...same, threads: [thread('T1', rv(1), []), old] })
   assert.ok(b.calls.some(c => c.label === 'verifier')); assert.notEqual(b.result.status, 'no_change')
-  const quiet = await run({ ...same, threads: [thread('T1', rv(1, 'robustness'), []), thread('U1', null, [])] })
+  const quiet = await run({ ...same, threads: [thread('T1', rv(1), []), thread('U1', null, [])] })
   assert.equal(quiet.result.status, 'no_change')
 })
 test('a thread the user opened since the last round runs a round on the same head', async () => {
   const u = thread('U1', null, []); u.comments[0].created_at = iso(2)
-  const { calls, result } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), []), u] })
+  const { calls, result } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), []), u] })
   assert.equal(calls[0].label, 'scout'); assert.equal(result.status, 'reviewed')
 })
 test('a reply in someone else\'s thread since the last round also runs a round', async () => {
   const h = thread('H1', null, [{ author: 'stranger', mark: null, at: 2 }], {}, 'stranger')
-  const { calls } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), []), h] })
+  const { calls } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), []), h] })
   assert.equal(calls[0].label, 'scout')
 })
 test('an older user thread with nothing new is no_change and counts in open', async () => {
-  const { result, calls } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), []), thread('U1', null, [])] })
-  assert.equal(calls.length, 0); assert.equal(result.status, 'no_change'); assert.deepEqual(result.open, { blocking: 1, should_fix: 1 })
+  const { result, calls } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), []), thread('U1', null, [])] })
+  assert.equal(calls.length, 0); assert.equal(result.status, 'no_change'); assert.deepEqual(result.open, { blocked: 2, raised: 0 })
 })
 
 // ---- The snapshot's args: metadata and marker fields, never text ----
@@ -703,41 +705,36 @@ test('args are checked field by field before any agent runs', async () => {
   const bad = [{ ...pr1, since: 'abc' }, { ...pr1, since: undefined }, { ...pr1, paths: { pr: '', design: '' } }, { ...pr1, paths: undefined },
     { ...pr1, rounds: [{ ...review(1), commit: 'aaaaaaa' }] }, { ...pr1, rounds: [{ ...review(1), mark: 3 }] },
     { ...pr1, threads: [{ ...thread('T1', null, []), resolved: 'no' }] }, { ...pr1, threads: [{ ...thread('T1', null, []), comments: [{ author: 'seb', created_at: iso(1), mark: {} }] }] },
-    { ...pr1, codex: { available: true } }, { ...pr1, reviewer: '' }]
+    { ...pr1, codex: { available: true } }, { ...pr1, reviewer: '' }, { ...pr1, robustness: undefined }, { ...pr1, robustness: 'enterprise' }]
   for (const args of bad) { const { result, calls } = await run(args); assert.equal(result.stage, 'inputs'); assert.equal(calls.length, 0) }
   assert.notEqual((await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } }, { scout: () => null })).result.stage, 'inputs')
 })
-test('a reviewer thread whose marker has no valid severity counts as a blocker', async () => {
-  const ts = [thread('T1', rv(1), []), thread('T2', rv(1, 'urgent'), [])]
-  const { result } = await run({ ...later, threads: ts }, { verifier: () => ({ threads: [v('T1', 'push_back', 'decline', '', 'No.'), v('T2', 'push_back', 'decline', '', 'No.')] }) })
-  assert.equal(result.verdict, 'needs_work'); assert.equal(result.open.blocking, 2)
-})
-test('a reviewer thread takes its severity from the severity field of its first marker', async () => {
-  const ts = [thread('T1', rv(1, 'blocker'), []), thread('T2', rv(1, 'cleanup'), []), thread('T3', rv(1, 'robustness'), [])]
-  const { result } = await run({ ...later, threads: ts }, { verifier: () => ({ threads: [] }) })
-  assert.deepEqual(result.open, { blocking: 1, should_fix: 1 })
+test('a thread with an old severity marker and no disposition counts as blocked', async () => {
+  const old = thread('T1', '<!-- dev-work:review round=1 severity=cleanup -->')
+  const { result } = await run({ ...pr1, rounds: [review(1)], since: sha('a'), threads: [old] }, { verifier: () => ({ threads: [], findings: [] }) })
+  assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
 })
 test('a reviewer reply\'s state comes from its reply field', async () => {
-  const settled = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }])
-  const parked = thread('T2', rv(1, 'blocker'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }])
-  const open = thread('T3', rv(1, 'robustness'), [{ author: 'seb', mark: rp(2, 'still_open'), at: 3 }])
+  const settled = thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }])
+  const parked = thread('T2', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 3 }])
+  const open = thread('T3', rv(1), [{ author: 'seb', mark: rp(2, 'still_open'), at: 3 }])
   const { result, prompt } = await run({ ...later, rounds: [...later.rounds, review(2, { at: 3 })], threads: [settled, parked, open] }, { verifier: () => ({ threads: [] }) })
   assert.doesNotMatch(prompt('verifier'), /^- T1$/m); assert.doesNotMatch(prompt('verifier'), /^- T2$/m); assert.match(prompt('verifier'), /^- T3$/m)
-  assert.deepEqual(result.open, { blocking: 1, should_fix: 1 }); assert.deepEqual(result.needs_human.map(n => n.thread), ['T2'])
+  assert.deepEqual(result.open, { blocked: 2, raised: 0 }); assert.deepEqual(result.needs_human.map(n => n.thread), ['T2'])
 })
 test('a second pushback is found from the reply field of an earlier reviewer reply', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: dv(1), at: 2 }, { author: 'seb', mark: rp(2, 'pushback'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: dv(1), at: 2 }, { author: 'seb', mark: rp(2, 'pushback'), at: 3 }, { author: 'seb', mark: dv(2), at: 4 }])
   const { result } = await run({ ...later, threads: [t] }, { verifier: () => ({ threads: [v('T1', 'push_back', 'decline', '', 'Still no.')] }) })
   assert.match(result.review.replies[0].body, /^\*\*Needs a person:\*\*/)
 })
 test('a reviewer thread resolved by someone else with no settled reply is verified again', async () => {
-  const t = thread('T1', rv(1, 'robustness'), [{ author: 'seb', mark: dv(1), at: 2 }], { resolved: true, by: 'stranger' })
+  const t = thread('T1', rv(1), [{ author: 'seb', mark: dv(1), at: 2 }], { resolved: true, by: 'stranger' })
   const { prompt } = await run({ ...later, threads: [t] })
   assert.match(prompt('verifier'), /^- T1$/m)
 })
 test('a user thread the user resolved is closed unless the reviewer\'s latest reply is settled', async () => {
   const mine = thread('U1', null, [], { resolved: true, by: 'seb' })
-  assert.equal((await run({ ...pr1, threads: [mine] })).result.open.blocking, 0)
+  assert.equal((await run({ ...pr1, threads: [mine] })).result.open.blocked, 0)
   const settledThenFixIt = thread('U1', null, [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }, { author: 'seb', mark: null, at: 4 }], { resolved: true, by: 'seb' })
   const { prompt } = await run({ ...later, threads: [settledThenFixIt] })
   assert.match(prompt('verifier'), /^- U1$/m)
@@ -747,7 +744,7 @@ test('the summary counts settled threads from the verifier\'s answers', async ()
   assert.match(result.review.body, /Settled 1 finding from earlier rounds\./)
 })
 test('the same head as since and nothing new from anyone but the reviewer posts nothing', async () => {
-  const same = { ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] }
+  const same = { ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), [])] }
   const { result, calls } = await run(same)
   assert.equal(calls.length, 0); assert.equal(result.status, 'no_change')
 })
@@ -780,17 +777,17 @@ test('no prompt carries a field the args no longer have', async () => {
 
 // ---- The report: fixed lines built in code ----
 test('a reviewed round reports in fixed lines with the commit range and no JSON', async () => {
-  const parked = thread('T2', rv(1, 'blocker'), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 2 }])
+  const parked = thread('T2', rv(1), [{ author: 'seb', mark: rp(2, 'needs_person'), at: 2 }])
   // round 2 was a full pass, so one automatic round is left and no "Automatic rounds" line is printed
   const args = { ...later, rounds: [review(1, { full: true, at: 1 }), review(2, { full: true, at: 2 })], threads: [...later.threads, parked, thread('U1', null, [])] }
   const { result } = await run(args, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', '', 'no')] }),
-    consolidator: () => ({ ...empty, findings: [f({ severity: 'blocker', in_fixes: true })] }) })
+    consolidator: () => ({ ...empty, findings: [f({ severity: 'low', likelihood: 'likely' })] }) })
   assert.equal(result.report, [
     `- Round 3: changes since round 2, aaaaaaa..ccccccc. Verdict: needs work`,
-    '- Waiting on fixes: 🔴 1 · 🟠 1 from the review, 1 of yours',
+    '- Waiting on fixes: 🛑 1 · 🙋 1 from the review, 1 of yours',
     '- Needs you: [thread 1](https://github.com/o/r/pull/7#T2)',
   ].join('\n'))
-  assert.deepEqual(result.waiting, { review: { blocker: 1, robustness: 1, cleanup: 0 }, user: 1 })
+  assert.deepEqual(result.waiting, { review: { blocked: 1, raised: 1 }, user: 1 })
 })
 test('a full review reports its range from the base, and why Codex did not run', async () => {
   const { result } = await run({ ...pr1, codex: { available: false, reason: 'not signed in' } })
@@ -804,7 +801,7 @@ test('the report says when there is no design, when the limit was hit and when a
   assert.match(capped.result.report, /^- Automatic rounds: none left, later rounds wait for you$/m)
 })
 test('a skipped round reports one line', async () => {
-  const { result } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1, 'robustness'), [])] })
+  const { result } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), [])] })
   assert.equal(result.report, '- Round 2: nothing new since round 1. Nothing posted.')
 })
 test('a failed run reports its stage and error', async () => {

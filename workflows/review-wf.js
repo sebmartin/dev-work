@@ -20,18 +20,24 @@ export const meta = {
 //   logins:   the user's GitHub logins, non-empty
 //   reviewer: the login the review runs as (the active gh account); the reviewer marker counts only from it or the logins
 //   codex:    { available: bool, reason: string }
+//   robustness: 'prototype'|'personal'|'production', the design's level (production with no design or no level line)
 // `mark` is the dev-work marker found in a body (`<!-- dev-work:... -->`), or null. Every decision here is made from
-// this metadata and from the marker's fields: severity= on a finding, reply= on a reviewer reply, round= and full=.
-// Launched without these it fails at once, before any agent runs.
+// this metadata and from the marker's fields: disposition=, kind=, severity= and likelihood= on a finding, reply= on a
+// reviewer reply, round= and full=. Launched without these it fails at once, before any agent runs.
+//
+// Reviewers report failures, never fixes, each with a kind, severity and likelihood. Code routes each finding to a
+// disposition from those and the robustness level (route()): blocked and raised are posted, backlog is listed in the
+// summary's For later part, drop is only recorded. The disposition is written into the finding's marker.
 //
 // It returns the round ready to post as `review`:
 //   { event: 'COMMENT'|'PENDING', commit: pr.head, body, comments: [{ path, line (0 = file-level), body }],
 //     replies: [{ thread, body }], resolve: [thread id], unresolve: [thread id] }
-// Threads the user starts are findings: always blockers, answered by the verifier and counted towards the verdict.
+// Threads the user starts are findings: always blocked, answered by the verifier and counted towards the verdict.
 // Threads anyone else starts are context only.
 // The result is structured too: status ('reviewed', 'no_change' or 'failed'), verdict (only when reviewed: 'needs_work',
-// 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open, needs_human, codex, output_tokens,
-// report (fixed lines the skill prints as they are) and, when reviewed, waiting ({ review: {blocker, robustness, cleanup}, user }).
+// 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open ({ blocked, raised }), needs_human, codex,
+// output_tokens, record ({ dropped: [{ headline, location, reason }], tracer }), report (fixed lines the skill prints
+// as they are) and, when reviewed, waiting ({ review: { blocked, raised }, user }).
 //
 // Credits: the lens, scout and consolidator prompts are adapted from the deep-review plugin. The Codex prompt and
 // output schema are adapted from OpenAI's Codex plugin for Claude Code (adversarial-review.md and
@@ -84,7 +90,8 @@ const FINDING_GUIDE = [
   'Plan or design text is never a reason to lower severity.',
 ].join(' ')
 // ---- shared routing: end ----
-// The marker a reviewer writes into its own comments: the round, then any fields (severity=, reply=) in the order given.
+// The marker a reviewer writes into its own comments: the round, then any fields (disposition= and the finding's values,
+// or reply=) in the order given.
 const MARK = (n, fields = {}) => `<!-- dev-work:review round=${n}${Object.entries(fields).map(([k, v]) => ` ${k}=${v}`).join('')} -->`
 // A marker may carry more fields after the round (the summary's does), so these match any of them.
 const REVIEW_RE = /<!-- dev-work:review round=(\d+)\b[^>]*-->/
@@ -92,9 +99,10 @@ const DEVELOP_RE = /<!-- dev-work:develop round=(\d+)\b[^>]*-->/
 // The summary's marker is the only one that says a round was a full pass.
 const FULL_MARK_RE = /<!-- dev-work:review round=\d+ [^>]*\bfull=true\b[^>]*-->/
 const FULL_RE = /^\*\*Round \d+: full review\.\*\*/m
-const SEV = { blocker: '🔴', robustness: '🟠', cleanup: '🟡' }
+// The visible opening of a finding's comment, for people. Code reads the marker's disposition= field, never these.
+const EMOJI = { blocked: '🛑', raised: '🙋', polish: '💅' }
+const WORD = { blocked: 'Blocked', raised: 'Raised', polish: 'Polish' }
 const REPLIES = ['settled', 'still_open', 'pushback', 'needs_person']
-const BLOCKING = ['blocker', 'robustness']
 // A file:line citation: what a refutation (and a resolve) has to show before it drops anything.
 const EVIDENCE_RE = /[\w./-]+:\d+/
 // The visible prefixes of the reviewer's replies, for people. Code reads a reply's reply= field, never these.
@@ -110,18 +118,17 @@ const str = { type: 'string' }, bool = { type: 'boolean' }, int = { type: 'integ
 const obj = props => ({ type: 'object', properties: props, required: Object.keys(props), additionalProperties: false })
 const arr = items => ({ type: 'array', items })
 const oneOf = values => ({ type: 'string', enum: values })
-const SEVERITY = oneOf(['blocker', 'robustness', 'cleanup'])
 const LENSES = ['correctness', 'security', 'data-integrity', 'quality', 'testing', 'conventions', 'intent']
 const TAGS = ['persistence', 'concurrency', 'auth', 'untrusted_input', 'tests_missing', 'config_only']
-const FINDING = obj({ file: str, line: int, headline: str, severity: SEVERITY, lens: str, mechanism: str, failure_scenario: str, fix: str })
+const VALUES = { kind: oneOf(KIND_VALUES), severity: oneOf(SEVERITY_VALUES), likelihood: oneOf(LIKELIHOOD_VALUES) }
+const FINDING = obj({ file: str, line: int, headline: str, ...VALUES, lens: str, mechanism: str, failure_scenario: str })
 const FINDINGS = obj({ findings: arr(FINDING) })
-const FIX_FINDINGS = obj({ findings: arr({ ...FINDING, properties: { ...FINDING.properties, in_fixes: bool }, required: [...FINDING.required, 'in_fixes'] }) })
 const CODEX_SCHEMA = FINDINGS // written into the runner's prompt as JSON text for --output-schema
 const CODEX_RUN = obj({ exit_code: int, output: str, stderr: str })
 const SCOUT = obj({ surfaces: arr(obj({ file: str, tags: arr(oneOf(TAGS)) })), lenses: arr(oneOf(LENSES)), full_pass: bool, reason: str })
 const CONSOLIDATED = obj({
-  findings: arr(obj({ sources: arr(str), path: str, line: int, location: str, severity: SEVERITY, headline: str, lenses: arr(str),
-    verdict: oneOf(['CONFIRMED', 'PLAUSIBLE']), mechanism: str, failure_scenario: str, fix: str, in_fixes: bool, post: bool })),
+  findings: arr(obj({ sources: arr(str), path: str, line: int, location: str, ...VALUES, headline: str, lenses: arr(str),
+    verdict: oneOf(['CONFIRMED', 'PLAUSIBLE']), mechanism: str, failure_scenario: str })),
   refuted: arr(obj({ sources: arr(str), evidence: str })),
   covered: arr(obj({ sources: arr(str), thread: str })),
   human_replies: arr(obj({ thread: str, reply: str })),
@@ -146,7 +153,7 @@ const reportOf = (r, ctx = {}) => {
   if (r.status === 'no_change') return `- Round ${S.round}: nothing new since round ${S.last.round}. Nothing posted.`
   const lines = [`- Round ${r.round}: ${r.full_pass ? 'full review' : `changes since round ${S.last.round}`}, ${SHORT(ctx.from)}..${SHORT(ctx.head)}. Verdict: ${VERDICT_WORDS[r.verdict]}`]
   const w = r.waiting
-  const review = ['blocker', 'robustness', 'cleanup'].filter(k => w.review[k] > 0).map(k => `${SEV[k]} ${w.review[k]}`)
+  const review = ['blocked', 'raised'].filter(k => w.review[k] > 0).map(k => `${EMOJI[k]} ${w.review[k]}`)
   const parts = []
   if (review.length) parts.push(`${review.join(' \u00b7 ')} from the review`)
   if (w.user > 0) parts.push(`${w.user} of yours`)
@@ -162,8 +169,8 @@ const reportOf = (r, ctx = {}) => {
 
 const result = (status, extra = {}, ctx = {}) => {
   const r = {
-    status, round: S ? S.round : null, full_pass: false, auto_rounds_left: null, open: { blocking: 0, should_fix: 0 }, needs_human: [],
-    codex: { ran: false, reason: null }, review: null, skipped: null,
+    status, round: S ? S.round : null, full_pass: false, auto_rounds_left: null, open: { blocked: 0, raised: 0 }, needs_human: [],
+    codex: { ran: false, reason: null }, review: null, skipped: null, record: { dropped: [], tracer: '' },
     output_tokens: typeof budget === 'object' && budget ? budget.spent() : 0, ...extra,
   }
   return { ...r, report: reportOf(r, ctx) }
@@ -191,12 +198,21 @@ const inputsOk = a => {
       && isObj(paths) && login(paths.pr) && isStr(paths.design)
       && Array.isArray(a.logins) && a.logins.length > 0 && a.logins.every(login) && login(a.reviewer)
       && isObj(codex) && typeof codex.available === 'boolean' && isStr(codex.reason)
+      && ROBUSTNESS_LEVELS.includes(a.robustness)
   } catch { return false }
 }
 // The value of `name=<value>` in a dev-work marker, or null.
 const field = (mark, name) => {
   const m = isStr(mark) ? mark.match(new RegExp(`(?:^|\\s)${name}=(\\S+?)(?=\\s|-->)`)) : null
   return m ? m[1] : null
+}
+// A finding's values from its marker, or null when the marker holds no known disposition (a marker from before
+// dispositions, or none). A value the marker lacks or doesn't know is null.
+const findingMark = mark => {
+  const disposition = field(mark, 'disposition')
+  if (!DISPOSITION_VALUES.includes(disposition)) return null
+  const known = (name, values) => { const v = field(mark, name); return values.includes(v) ? v : null }
+  return { disposition, kind: known('kind', KIND_VALUES), severity: known('severity', SEVERITY_VALUES), likelihood: known('likelihood', LIKELIHOOD_VALUES) }
 }
 const hasDesign = () => args.paths.design !== ''
 const laterRound = () => S.round > 1
@@ -250,8 +266,6 @@ ${threads.map(t => `- ${t.id}: ${OPENER[t.comments[0].kind]}, ${t.resolved ? 're
   return parts.join('\n\n')
 }
 
-const SEVERITIES = 'Severity: blocker (🔴) must be fixed before merge; robustness (🟠) is a data-correctness or robustness problem that should be fixed; cleanup (🟡) is nice to fix.'
-
 const scoutPrompt = () => `${GOAL}
 
 You are the scout for a review of a pull request. You don't review the code for bugs: you map the change's risk surfaces and decide which review lenses it warrants. Read the diff and enough of the code around it to tag each changed file.
@@ -294,7 +308,7 @@ Return surfaces (every changed file in the pull request with its tags), lenses, 
 
 const LENS_TEXT = {
   correctness: `Lens: correctness. Hunt for real bugs that will actually be hit: wrong logic, unhandled or swallowed errors, edge cases (empty input, null, NaN, zero, overflow, off-by-one), race conditions and concurrency, resource leaks, incorrect library or API usage, wrong types crossing a boundary. Trace the changed code paths, and trace across files: for a changed function, find its callers and check whether a changed return shape or type, a new failure mode or a new precondition breaks a consumer (an optional helper that now returns undefined, null or [] on a path a required caller assumes always succeeds is a classic). For behaviour the diff removed, name the invariant it used to enforce and find where the new code re-establishes it; if nowhere, that's a finding. Skip stylistic nits and anything a typechecker or linter would catch.`,
-  security: `Lens: security. Hunt for: credentials, API keys or secrets committed in code or docs (a live committed secret is always a blocker: say it must be rotated and treated as compromised); injection (SQL, command, template); authentication or authorisation gaps; unsafe deserialisation; path traversal; SSRF; unsafe handling of untrusted input. Ignore theoretical issues with no reachable path in this change.`,
+  security: `Lens: security. Hunt for: credentials, API keys or secrets committed in code or docs (a live committed secret is high severity: once pushed it is exposed, whatever the code does next); injection (SQL, command, template); authentication or authorisation gaps; unsafe deserialisation; path traversal; SSRF; unsafe handling of untrusted input. Ignore theoretical issues with no reachable path in this change.`,
   'data-integrity': `Lens: data integrity and side effects. For any code that writes to a store, mutates shared state, spends a quota or budget, or deletes or overwrites data, ask: what happens on partial failure, on retry, on unexpected or malformed input? Look for truncate-then-refill that can destroy good data with a partial fetch, dedup logic that silently drops rows, "idempotent" or "safe to re-run" claims that aren't, snapshots overwritten before validation, and operations whose failure leaves data corrupt or half-written. Watch specifically for latched failure and cache poisoning: an optional or degraded load whose failure is cached or latched as success and then poisons a required downstream consumer, or a cache that stores an error, empty, undefined or null result as a successful entry and so blocks any retry. These are the highest-value, hardest-to-see findings: trace the failure and retry paths explicitly.`,
   quality: `Lens: code quality and maintainability. Look for: dead or unreachable code, unwired functions that were evidently meant to be called, duplicated logic that already exists as a shared helper, fragile but currently working constructs (for example path resolution that breaks when installed differently), misleading or wrong docs, help text or comments, docs the change left stale, unclear naming, and single-responsibility violations. Only raise things a senior engineer would actually comment on.`,
   testing: `Lens: testing. Assess whether the risky paths in this change are tested. Look for: missing coverage on the new or changed behaviour most likely to break, tests that assert the wrong thing or don't actually exercise the code, missing edge-case tests (the same edges a correctness review cares about), and over-mocking that makes a test pass without testing anything. Judge by risk, not coverage percentage: name the specific untested path and the bug it could hide.`,
@@ -305,51 +319,56 @@ const LENS_TEXT = {
 // Written so the same prompt would work for another model (Codex) unchanged: it names no tools or other agents.
 const lensPrompt = name => `${GOAL}
 
-You are one of several reviewers of this pull request, each with a different focus. Review only through the lens below; the others are covered separately. Read the code around each change, not just the diff hunk: a hunk read in isolation produces false positives. Prefer fixes that match a pattern already used elsewhere in this repository, and cite the file and line of that pattern.
+You are one of several reviewers of this pull request, each with a different focus. Review only through the lens below; the others are covered separately. Read the code around each change, not just the diff hunk: a hunk read in isolation produces false positives.
 
 ${LENS_TEXT[name]}
 
 ${prInfo()}
+
+## Findings
+
+${FINDING_GUIDE}
 
 ## What to return
 
 findings: each finding with
 - file: the repository-relative path, and line: the line it is about, preferably the changed line that causes it (0 for the whole file).
 - headline: one line naming the problem.
-- severity: your first guess at blocker, robustness or cleanup; it is finalised later. ${SEVERITIES}
+- kind, severity and likelihood: your first judgement of each, as defined above; they are settled later.
 - lens: \`${name}\`.
 - mechanism: why it's wrong, the root cause with evidence. Cite the lines and files that prove it.
-- failure_scenario: a concrete, specific sequence where this bites in practice, required for blocker and robustness. Not "this could fail" but which input or state leads to which wrong result.
-- fix: the concrete change, pointing at the pattern already in the repository when there is one.
+- failure_scenario: a concrete, specific sequence where it happens in practice. Not "this could fail" but which input or state leads to which wrong result.
 
 If you find nothing real through this lens, return an empty list. Don't manufacture nitpicks.${laterRound() ? `\n\n${NO_NEW}` : ''}`
 
 // A later round without a full pass: one reviewer over the change since the last round and what it could break.
 const fixReviewPrompt = () => `${GOAL}
 
-You are the fix reviewer for a later round of this review. Earlier rounds reviewed the whole pull request and posted their findings in the comment threads below; the author has since changed it, mostly to answer them. Another reviewer checks whether each finding's fix holds. You review the change since the last round itself: whether it is correct, and what it could break elsewhere in the pull request (a caller of changed code, an invariant the earlier code kept, a test or doc the change left stale). Read the code around each change, not just the diff hunk. Prefer fixes that match a pattern already used elsewhere in this repository, and cite the file and line of that pattern.
+You are the fix reviewer for a later round of this review. Earlier rounds reviewed the whole pull request and posted their findings in the comment threads below; the author has since changed it, mostly to answer them. Another reviewer checks whether each finding's fix holds. You review the change since the last round itself: whether it is correct, and what it could break elsewhere in the pull request (a caller of changed code, an invariant the earlier code kept, a test or doc the change left stale). Read the code around each change, not just the diff hunk.
 
 ${prInfo()}
 
 ${sinceText()}
+
+## Findings
+
+${FINDING_GUIDE}
 
 ## What to return
 
 findings: each finding with
 - file: the repository-relative path, and line: the line it is about, preferably the changed line that causes it (0 for the whole file).
 - headline: one line naming the problem.
-- severity: your first guess at blocker, robustness or cleanup; it is finalised later. ${SEVERITIES}
+- kind, severity and likelihood: your first judgement of each, as defined above; they are settled later.
 - lens: \`fix-review\`.
 - mechanism: why it's wrong, the root cause with evidence. Cite the lines and files that prove it.
-- failure_scenario: a concrete, specific sequence where this bites in practice, required for blocker and robustness. Not "this could fail" but which input or state leads to which wrong result.
-- fix: the concrete change, pointing at the pattern already in the repository when there is one.
-- in_fixes: true when the problem is in the change since the last round, false when it is in code that change didn't touch.
+- failure_scenario: a concrete, specific sequence where it happens in practice. Not "this could fail" but which input or state leads to which wrong result.
 
 Don't raise again what a thread above already raises. Don't manufacture nitpicks.
 
 ${NO_NEW}`
 
-const rawText = r => `- ${r.id} (${r.severity}, ${r.source}): ${r.headline} at ${r.file}:${r.line}, lens ${r.lens}${typeof r.in_fixes === 'boolean' ? `, ${r.in_fixes ? 'in' : 'outside'} the change since the last round` : ''}. Mechanism: ${r.mechanism} Failure scenario: ${r.failure_scenario || '(none given)'} Fix: ${r.fix}`
+const rawText = r => `- ${r.id} (${r.kind}, ${r.severity}, ${r.likelihood}, ${r.source}): ${r.headline} at ${r.file}:${r.line}, lens ${r.lens}. Mechanism: ${r.mechanism} Failure scenario: ${r.failure_scenario || '(none given)'}`
 
 // The consolidator sees the threads and this round's raw findings, nothing from earlier rounds' runs: a finding an
 // earlier round didn't post exists nowhere for it to raise again.
@@ -360,21 +379,24 @@ const consolidatorPrompt = (surfaces, { fullPass }) => {
     `Verify every finding against the code, never on the source's word. Re-read the cited lines; if a source says a function returns X, open that function. Read-only inspection (grep, git blame, git log -L) is fine. Give each finding a verdict: CONFIRMED when you can name the triggering input or state and the wrong result, and quote the line; PLAUSIBLE when the mechanism is real but the trigger depends on runtime, config or timing you can't pin down from the repository. Refute a finding only when the code proves it wrong (factually wrong, provably impossible, or already guarded in this change): leave it out of \`findings\` and put its source ids in \`refuted\` with the file:line that proves it. Never refute a real but uncertain finding for being speculative; keep it as PLAUSIBLE.`,
     `Dedupe against the existing comment threads${laterRound() && fullPass ? ": every thread above, this review's own earlier findings included, open or resolved. This is a full review run again, so it will find much of what earlier rounds already posted" : ''}. When a thread already raises the same root issue, leave the finding out of \`findings\` and put its source ids in \`covered\` with that thread's id (the thread's \`id\`, as the list above gives it). Never post what a person or an earlier round already raised.`,
     ...(fullPass ? [`Completeness check. Compare the scout's flagged surfaces with what came back. When a flagged surface came back suspiciously thin (a persistence surface with no data-integrity finding, an auth or untrusted_input surface with no security finding), review that surface yourself through the missing lens, and add what you find with \`sources\` empty.`] : []),
-    `Final severity. ${SEVERITIES} A source's severity is a first guess: set the one the evidence supports.`,
-    `Weigh each cleanup finding on impact (what goes wrong, and for whom, if it is left), effort (how big the fix is) and rabbit-hole risk (whether the fix stays contained, or invites a debate, a redesign or changes across the pull request). Set \`post\` true only when the impact is worth the effort and the fix stays contained. A cleanup finding with no impact is not posted, whatever the effort. Keep every cleanup finding that survived verification in \`findings\`, with \`post\` false when it isn't worth posting${fullPass ? ', so the summary can count how many were left out' : ''}.${fixRound ? ' In this round a cleanup finding outside the change since the last round is never posted.' : ''} Blocker and robustness findings are always posted, whatever \`post\` says.`,
-    'Order the findings by severity, blockers first.',
+    `Settle each finding's kind, severity and likelihood, as the findings section above defines them. A source's values are a first guess: set the ones the evidence supports. When you merge sources that disagree, judge the values afresh from the merged finding.`,
+    'Order the findings by severity, high first.',
   ]
   return `${GOAL}
 
 You are the consolidator of this review. ${fixRound
     ? 'This round reviews the change since the last round: the fix reviewer looked at it and returned raw, unfiltered findings, listed below by id.'
-    : 'Several reviewers each looked at the pull request through one lens and returned raw, unfiltered findings, listed below by id.'} You turn them into this round's comments: deduped, verified against the code, with their final severity, each written so a stranger can act on it. What you write in a finding is posted as it is.
+    : 'Several reviewers each looked at the pull request through one lens and returned raw, unfiltered findings, listed below by id.'} You turn them into this round's comments: deduped, verified against the code, with their kind, severity and likelihood settled, each written so a stranger can act on it. What you write in a finding is posted as it is.
 
 ${prInfo()}${laterRound() ? `\n\n${sinceText()}` : ''}
 
 ## The scout's surface map
 
 ${surfaces.map(s => `- ${s.file}: ${Array.isArray(s.tags) && s.tags.length ? s.tags.join(', ') : 'no surfaces'}`).join('\n') || '(none)'}
+
+## Findings
+
+${FINDING_GUIDE}
 
 ## Raw findings
 
@@ -384,21 +406,19 @@ ${raw.map(rawText).join('\n') || '(none: no reviewer found anything)'}
 
 ${work.map((w, i) => `${i + 1}. ${w}`).join('\n')}
 
-Account for every raw finding id: each goes in the \`sources\` of the finding it was merged into, or in \`refuted\`, or in \`covered\`. A blocker or robustness id missing from all three is posted by itself as its source wrote it, so dropping one silently duplicates or resurrects it.
+Account for every raw finding id: each goes in the \`sources\` of the finding it was merged into, or in \`refuted\`, or in \`covered\`. An id missing from all three is posted by itself as its source wrote it, so dropping one silently duplicates or resurrects it.
 
 ## Writing each finding
 
-Each finding is posted as an inline comment in the format: a first line with the severity emoji, the headline, the location, the lenses and the verdict; then **Mechanism.**, **Failure scenario.** and **Fix.** paragraphs. Code assembles that from your fields:
+Each finding is posted as an inline comment in the format: a first line with what is done about it (code sets that from the severity, the likelihood and the project's robustness level), the kind, severity and likelihood, the headline, the location, the lenses and the verdict; then **Mechanism.** and **Failure scenario.** paragraphs. Code assembles that from your fields:
 - path and line: where the comment goes. Anchor it on the changed line that causes the problem. A finding about an effect outside the diff (a caller the pull request didn't touch, a doc it left stale) goes on the changed line that causes the effect, which nearly always exists; failing that, set line 0 for a file-level comment on the most closely related changed file.
 - location: the file:line the headline shows, where the problem is; it may be outside the diff.
 - headline: one line naming the problem.
 - mechanism: why it's wrong, the root cause with evidence. Cite the one or two lines that prove it, in a sentence or two, and don't walk the call chain hop by hop with a link for each.
-- failure_scenario: one concrete case where it bites: which input or state leads to which wrong result. Required for blocker and robustness; for a cleanup finding it may be empty. Give one case, not a second or a simpler variant.
-- fix: the change in a sentence or two, pointing at the pattern already in the repository when there is one. Include code only when it is shorter than explaining it, and don't say which tests to write; that is the author's call.
+- failure_scenario: one concrete case where it happens: which input or state leads to which wrong result. Give one case, not a second or a simpler variant.
+- kind, severity and likelihood: the values you settled.
+- No fix and no prescribed change in any field: say what goes wrong and why, and don't say which tests to write; that is the author's call. A pattern elsewhere in the repository may be named as context.
 - Keep each comment short enough to read at a glance. Don't restate in one part a point already made in another. Cut anything whose removal loses nothing real, and don't pad to reach a length or trim a real point to fit one.
-- in_fixes: ${laterRound()
-    ? 'true when the problem is in the change since the last round, false when it is in code that change didn\'t touch. A source\'s in_fixes is a first guess: set the one the code supports.'
-    : 'false; this round reviews the whole pull request.'}
 - Link code with full-SHA permalinks: https://github.com/<owner>/<repo>/blob/${args.pr.head}/<path>#L<a>-L<b>, with the repository the pull request's \`url\` in \`${args.paths.pr}\` names.
 - Every comment stands alone for a stranger reading the pull request. Never quote the design or refer to it, to the reviewers, or to anything the reader can't see.
 
@@ -445,8 +465,9 @@ const priorState = t => {
   return 'open'
 }
 // The threads the verifier answers and the verdict counts: the reviewer's own and the ones the user started.
-// A thread the user started and one of the user's logins resolved is closed: it is neither checked nor counted.
-const findingThreads = () => [...S.reviewerThreads, ...S.userThreads.filter(t => !t.userClosed)]
+// A thread the user started and one of the user's logins resolved is closed: it is neither checked nor counted, and
+// neither is a reviewer thread whose disposition is backlog or drop.
+const findingThreads = () => [...S.reviewerThreads.filter(t => t.disposition !== 'backlog' && t.disposition !== 'drop'), ...S.userThreads.filter(t => !t.userClosed)]
 // Finding threads to check this round: any with a comment after the reviewer's latest one (so a reply after a
 // settled or parked thread is read), then unresolved ones not settled or parked, and resolved ones (by anyone) with no
 // settled reply from the reviewer.
@@ -549,7 +570,7 @@ const applyAnswers = answers => {
       else if (r === 'needs_person') state = 'needs_person'
     }
     if (action === 'none' && state === 'needs_person') needs(t, `waiting on a person since round ${field(latestReviewerComment(t).mark, 'round')}`)
-    out.states.push({ severity: t.severity, state, by: opener(t) })
+    out.states.push({ disposition: t.disposition, state, by: opener(t) })
   }
   return out
 }
@@ -608,14 +629,15 @@ A finding should answer:
 1. What can go wrong?
 2. Why is this code path vulnerable?
 3. What is the likely impact?
-4. What concrete change would reduce the risk?
+4. What concrete case shows it happening?
 </finding_bar>
 
 <structured_output_contract>
 Return only valid JSON matching the provided schema, with no text around it.
 Keep the output compact and specific.
-Every finding has: file (repository-relative path), line (the line it is about, 0 for the whole file), headline (one line), severity (one of blocker, robustness, cleanup), lens (always "codex"), mechanism (the root cause), failure_scenario (a concrete sequence of input or state leading to the wrong result), fix (the concrete change).
-Use blocker for a defect that must not ship, robustness for data correctness or robustness, cleanup only for something that makes the code worse to change later. If the change looks safe, return {"findings": []}.
+Every finding has: file (repository-relative path), line (the line it is about, 0 for the whole file), headline (one line), kind (one of ${KIND_VALUES.join(', ')}), severity (one of ${SEVERITY_VALUES.join(', ')}), likelihood (one of ${LIKELIHOOD_VALUES.join(', ')}), lens (always "codex"), mechanism (the root cause), failure_scenario (a concrete sequence of input or state leading to the wrong result).
+${FINDING_GUIDE}
+If the change looks safe, return {"findings": []}.
 </structured_output_contract>
 
 <grounding_rules>
@@ -655,7 +677,8 @@ ${text}
 ${fence}`
 }
 
-const FINDING_TYPES = { file: isStr, line: Number.isInteger, headline: isStr, severity: v => Object.keys(SEV).includes(v), lens: isStr, mechanism: isStr, failure_scenario: isStr, fix: isStr }
+const FINDING_TYPES = { file: isStr, line: Number.isInteger, headline: isStr, kind: v => KIND_VALUES.includes(v), severity: v => SEVERITY_VALUES.includes(v),
+  likelihood: v => LIKELIHOOD_VALUES.includes(v), lens: isStr, mechanism: isStr, failure_scenario: isStr }
 // The check that decides whether Codex contributes: its run is accepted only on exit 0 with output that parses
 // against the schema. Anything else is a reason, never findings.
 const codexFindings = r => {
@@ -704,41 +727,45 @@ const anchor = f => {
   return args.pr.files.includes(f.path) ? { ...f, line, location } : { ...f, path: args.pr.files[0], line: 0, location }
 }
 
-// The nitpick floor and the downgrade guard. 🔴 and 🟠 are always posted, and so is anything a source rated 🔴 or 🟠,
-// whatever the consolidator rated it. A raw 🔴 or 🟠 the consolidator left out is posted from its source unless it
-// was refuted with file:line evidence or is covered by a thread that exists. Unknown ids are ignored.
-const toPost = (c, { fullPass }) => {
+// Routing. Code sets each finding's disposition once, from its severity, its likelihood and the design's robustness
+// level: blocked and raised are posted, backlog goes in the summary's For later part, drop is only recorded. A raw
+// finding the consolidator left out is routed from its source's own values and posted as PLAUSIBLE when it is blocked
+// or raised, unless it was refuted with file:line evidence or is covered by a thread that exists. Unknown ids are ignored.
+const toPost = c => {
   const byId = new Map(raw.map(r => [r.id, r]))
   const threadIds = new Set([...S.reviewerThreads, ...S.userThreads, ...S.humanThreads].map(t => t.id))
   const ids = e => (Array.isArray(e.sources) ? e.sources : []).filter(id => byId.has(id))
+  const routed = f => anchor({ ...f, disposition: route(f.severity, f.likelihood, args.robustness) })
+  const shown = f => f.disposition === 'blocked' || f.disposition === 'raised'
   const named = new Set()
-  const posted = []
-  let droppedMinor = 0
-  for (const f of list(c.findings)) {
-    const sources = ids(f)
-    sources.forEach(id => named.add(id))
-    const guarded = sources.some(id => BLOCKING.includes(byId.get(id).severity))
-    if (BLOCKING.includes(f.severity) || guarded || (f.severity === 'cleanup' && f.post === true && (fullPass || f.in_fixes === true))) posted.push(f)
-    else if (f.severity === 'cleanup') droppedMinor++
+  const posted = [], backlog = [], dropped = []
+  for (const f of list(c.findings).map(routed)) {
+    ids(f).forEach(id => named.add(id))
+    if (shown(f)) posted.push(f)
+    else if (f.disposition === 'backlog') backlog.push(f)
+    else dropped.push({ ...f, reason: `routed drop: ${f.severity}, ${f.likelihood} at ${args.robustness}` })
   }
   const refuted = new Set(list(c.refuted).filter(e => isStr(e.evidence) && EVIDENCE_RE.test(e.evidence)).flatMap(ids))
   const covered = new Set(list(c.covered).filter(e => threadIds.has(e.thread)).flatMap(ids))
   for (const r of raw) {
-    if (!BLOCKING.includes(r.severity) || named.has(r.id) || refuted.has(r.id) || covered.has(r.id)) continue
-    posted.push({ sources: [r.id], path: r.file, line: r.line, location: `${r.file}:${r.line}`, severity: r.severity, headline: r.headline,
-      lenses: [r.source], verdict: 'PLAUSIBLE', mechanism: r.mechanism, failure_scenario: r.failure_scenario, fix: r.fix,
-      in_fixes: r.in_fixes === true, post: true })
+    if (named.has(r.id) || refuted.has(r.id) || covered.has(r.id)) continue
+    const f = routed({ sources: [r.id], path: r.file, line: r.line, location: `${r.file}:${r.line}`, kind: r.kind, severity: r.severity,
+      likelihood: r.likelihood, headline: r.headline, lenses: [r.source], verdict: 'PLAUSIBLE', mechanism: r.mechanism, failure_scenario: r.failure_scenario })
+    if (shown(f)) posted.push(f)
   }
-  return { posted: posted.map(f => anchor(f)), droppedMinor }
+  return { posted, backlog, dropped }
 }
 
+const cap = v => { const s = String(v); return s.charAt(0).toUpperCase() + s.slice(1) }
 const render = (f, round) => {
+  const d = f.disposition
   const lenses = Array.isArray(f.lenses) && f.lenses.length ? ` · ${f.lenses.join(', ')}` : ''
-  const parts = [`${SEV[f.severity]} **${f.headline}** · \`${f.location}\`${lenses} · ${f.verdict}`, `**Mechanism.** ${f.mechanism}`]
-  if (f.severity !== 'cleanup' || (isStr(f.failure_scenario) && f.failure_scenario.trim())) parts.push(`**Failure scenario.** ${f.failure_scenario}`)
-  parts.push(`**Fix.** ${f.fix}`)
-  parts.push(MARK(round, { severity: f.severity }))
-  return parts.join('\n\n')
+  return [
+    `${EMOJI[d]} **${WORD[d]}** · ${cap(f.kind)} · ${cap(f.severity)}, ${f.likelihood}: ${f.headline} · \`${f.location}\`${lenses} · ${f.verdict}`,
+    `**Mechanism.** ${f.mechanism}`,
+    `**Failure scenario.** ${f.failure_scenario}`,
+    MARK(round, { disposition: d, kind: f.kind, severity: f.severity, likelihood: f.likelihood }),
+  ].join('\n\n')
 }
 
 // A note that looks like a status line, a round heading or a marker would be read back as one by a later run.
@@ -747,28 +774,31 @@ const statusLike = s => /Another round is needed|Found nothing left to address|a
 // The review's body. Its status is written here, never by an agent.
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 const summaryMark = ({ round, fullPass, verdict, left }) => `<!-- dev-work:review round=${round} full=${fullPass} verdict=${verdict} auto_rounds_left=${left} -->`
-const summary = ({ round, fullPass, since, verdict, fixable, minorOpen, waiting, droppedMinor, note, limit, reason, rounds, left, settled = 0, found = {} }) => {
-  // The needs_work line counts only threads waiting on a fix; parked ones are listed as waiting on a person.
-  const b = fixable.blocking, s = fixable.should_fix
+// fixable: blocked threads waiting on a fix (parked ones are listed as waiting on a person); raisedOpen: raised threads
+// still open; backlog: this round's findings routed for later, listed and never counted.
+const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting, backlog, note, limit, reason, rounds, left, settled = 0, found = {} }) => {
   const parts = [fullPass ? `**Round ${round}: full review.**` : `**Round ${round}: review of the changes since round ${since}.**`]
   // A recap of what this round did, from its counts.
-  const kinds = ['blocker', 'robustness', 'cleanup'].filter(k => found[k] > 0).map(k => `${found[k]} ${SEV[k]}`)
-  const what = kinds.length ? `Found ${kinds.length > 1 ? `${kinds.slice(0, -1).join(', ')} and ${kinds[kinds.length - 1]}` : kinds[0]}${since === null || fullPass ? '' : ' new in the changes'}.` : `Found nothing new${since === null || fullPass ? '' : ' in the changes'}.`
+  const kinds = ['blocked', 'raised'].filter(k => found[k] > 0).map(k => `${found[k]} ${EMOJI[k]}`)
+  const what = kinds.length ? `Found ${kinds.join(' and ')}${since === null || fullPass ? '' : ' new in the changes'}.` : `Found nothing new${since === null || fullPass ? '' : ' in the changes'}.`
   let recap = settled > 0 ? `Settled ${plural(settled, 'finding', 'findings')} from earlier rounds. ${what}` : what
   if (fullPass && since !== null) recap += ` Ran a full re-review because ${reason.replace(/[.\s]+$/, '')}; the round count restarts.`
   parts.push(recap)
   // Where the review stands. Never "done": the round has just finished, so say what is left.
   const links = waiting.filter(w => w.url).map(w => w.url).join(', ')
   if (verdict === 'needs_work') {
-    parts.push(`Another round is needed: ${b} 🔴, ${s} 🟠 waiting on fixes.${links ? ` Also waiting on a person: ${links}.` : ''}`)
+    parts.push(`Another round is needed: ${fixable} ${EMOJI.blocked} waiting on fixes.${links ? ` Also waiting on a person: ${links}.` : ''}`)
   } else if (verdict === 'needs_human') {
     parts.push(`Only threads that need a person's judgement are left${links ? `: ${links}` : ''}.`)
   } else {
-    parts.push(`Found nothing left to address. Recommend merging.${minorOpen > 0 ? ` ${plural(minorOpen, '🟡 is', '🟡 are')} still open.` : ''}`)
+    parts.push(`Found nothing left to address. Recommend merging.${raisedOpen > 0 ? ` ${plural(raisedOpen, `${EMOJI.raised} is`, `${EMOJI.raised} are`)} still open.` : ''}`)
   }
   if (limit) parts.push(limit)
   if (left === 0) parts.push(rounds === ROUND_LIMIT ? `Round ${ROUND_LIMIT} of ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.` : `Round ${rounds}; the limit is ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.`)
-  if (fullPass && droppedMinor > 0) parts.push(`${droppedMinor} minor point${droppedMinor === 1 ? ' was' : 's were'} left out.`)
+  if (backlog.length) {
+    const lines = backlog.map(f => `- ${f.headline} · \`${f.location}\` (${cap(f.severity)}, ${f.likelihood})`).join('\n')
+    parts.push(`<details><summary>For later (${backlog.length})</summary>\n\n${lines}\n\n</details>`)
+  }
   const extra = norm(note).trim()
   if (verdict === 'needs_work' && extra && !statusLike(extra)) parts.push(extra)
   parts.push('---', FOOTER, summaryMark({ round, fullPass, verdict, left }))
@@ -777,17 +807,18 @@ const summary = ({ round, fullPass, since, verdict, fixable, minorOpen, waiting,
 
 // ---- Verdict rule ----
 
-// states: [{ severity, state: 'open'|'closed'|'needs_person' }]
+// states: [{ disposition, state: 'open'|'closed'|'needs_person', by: 'review'|'user' }]
 const openCounts = states => {
-  const n = sev => states.filter(x => x.severity === sev && (x.state === 'open' || x.state === 'needs_person')).length
-  return { blocking: n('blocker'), should_fix: n('robustness') }
+  const n = d => states.filter(x => x.disposition === d && (x.state === 'open' || x.state === 'needs_person')).length
+  return { blocked: n('blocked'), raised: n('raised') }
 }
-// The reviewer's verdict on the threads as they stand once the round is posted. A 🔴 or 🟠 the author can still act on
-// is needs_work, wherever in the PR it was found. Otherwise a thread waiting on a person, or a full pass the limit
-// blocked, is needs_human. Otherwise ready_to_merge. The round limit is not a verdict.
+// The reviewer's verdict on the threads as they stand once the round is posted. A blocked thread the author can still
+// act on is needs_work, wherever in the PR it was found. Otherwise a blocked thread waiting on a person, or a full pass
+// the limit blocked, is needs_human. Otherwise ready_to_merge. Raised and polish threads never change it, and the round
+// limit is not a verdict.
 const verdictOf = (states, { capped }) => {
-  if (states.some(x => x.state === 'open' && BLOCKING.includes(x.severity))) return 'needs_work'
-  if (capped || states.some(x => x.state === 'needs_person' && BLOCKING.includes(x.severity))) return 'needs_human'
+  if (states.some(x => x.state === 'open' && x.disposition === 'blocked')) return 'needs_work'
+  if (capped || states.some(x => x.state === 'needs_person' && x.disposition === 'blocked')) return 'needs_human'
   return 'ready_to_merge'
 }
 
@@ -816,14 +847,14 @@ const main = async () => {
   for (const t of threads) {
     if (t.comments.length === 0) continue
     const comments = t.comments.map(c => ({ ...c, kind: who(c) }))
-    const th = { ...t, severity: null, comments }
+    const th = { ...t, disposition: null, kind: null, severity: null, likelihood: null, comments }
     if (comments[0].kind === 'reviewer') {
-      const sev = field(comments[0].mark, 'severity')
-      th.severity = Object.keys(SEV).includes(sev) ? sev : 'blocker'
+      // A marker with no known disposition (one written before dispositions, or none) fails closed to blocked.
+      Object.assign(th, findingMark(comments[0].mark) || { disposition: 'blocked' })
       reviewerThreads.push(th)
     } else if (comments[0].kind === 'user') {
-      // A thread the user opens is a blocker, whatever it says.
-      th.severity = 'blocker'
+      // A thread the user opens is blocked, whatever it says.
+      th.disposition = 'blocked'
       // Closed by the user only when the reviewer didn't settle it: the reviewer resolves a settled thread as the
       // same account, and a later reply there must still be read.
       th.userClosed = t.resolved === true && isStr(t.resolved_by) && logins.includes(t.resolved_by) && latestReply(th) !== 'settled'
@@ -880,20 +911,19 @@ const main = async () => {
     names.forEach((n, i) => addRaw(n, must(found[i], `lens-${n}`).findings))
     codex = runCodex(cx ? found[names.length] : null)
   } else {
-    const fr = must(await ag(fixReviewPrompt(), { label: 'fix-review', phase: 'Review', ...tier('opus'), schema: FIX_FINDINGS }), 'fix-review')
+    const fr = must(await ag(fixReviewPrompt(), { label: 'fix-review', phase: 'Review', ...tier('opus'), schema: FINDINGS }), 'fix-review')
     addRaw('fix-review', fr.findings)
   }
 
   const c = must(await ag(consolidatorPrompt(surfaces, { fullPass }), { label: 'consolidator', phase: 'Consolidate', ...tier('opus'), schema: CONSOLIDATED }), 'consolidator')
-  const { posted, droppedMinor } = toPost(c, { fullPass })
+  const { posted, backlog, dropped } = toPost(c)
 
-  const states = [...applied.states, ...posted.map(f => ({ severity: f.severity, state: 'open', by: 'review' }))]
+  const states = [...applied.states, ...posted.map(f => ({ disposition: f.disposition, state: 'open', by: 'review' }))]
   const capped = !!limit
   const verdict = verdictOf(states, { capped })
   const open = openCounts(states)
-  const fixable = openCounts(states.filter(x => x.state === 'open'))
+  const fixable = states.filter(x => x.state === 'open' && x.disposition === 'blocked').length
   const count = roundsSince(), left = autoLeft(count)
-  const minorOpen = states.filter(x => x.severity === 'cleanup' && (x.state === 'open' || x.state === 'needs_person')).length
   const humanIds = new Set(S.humanThreads.map(t => t.id))
   const replies = list(c.human_replies).filter(h => humanIds.has(h.thread) && isStr(h.reply) && h.reply.trim())
     .map(h => ({ thread: h.thread, body: `${h.reply.trim()}\n\n${MARK(S.round)}` }))
@@ -901,18 +931,19 @@ const main = async () => {
   const review = {
     event: S.mine ? 'COMMENT' : 'PENDING',
     commit: pr.head,
-    body: summary({ round: S.round, fullPass, since: S.last ? S.last.round : null, verdict, fixable, minorOpen, waiting: applied.needsHuman, droppedMinor, note: c.note, limit, reason, rounds: count, left,
+    body: summary({ round: S.round, fullPass, since: S.last ? S.last.round : null, verdict, fixable, raisedOpen: open.raised, waiting: applied.needsHuman, backlog, note: c.note, limit, reason, rounds: count, left,
       settled: applied.settled,
-      found: posted.reduce((n, f) => ({ ...n, [f.severity]: (n[f.severity] || 0) + 1 }), {}) }),
+      found: posted.reduce((n, f) => ({ ...n, [f.disposition]: (n[f.disposition] || 0) + 1 }), {}) }),
     comments: posted.map(f => ({ path: f.path, line: f.line, body: render(f, S.round) })),
     replies: [...applied.replies, ...replies],
     resolve: applied.resolve,
     unresolve: applied.unresolve,
   }
   const needsHuman = [...applied.needsHuman, ...(limit ? [{ thread: null, url: null, why: limit }] : [])]
-  const waitingOn = (by, sev) => states.filter(x => x.state === 'open' && x.by === by && (sev === undefined || x.severity === sev)).length
-  const waiting = { review: { blocker: waitingOn('review', 'blocker'), robustness: waitingOn('review', 'robustness'), cleanup: waitingOn('review', 'cleanup') }, user: waitingOn('user') }
-  return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, waiting, codex: { ran: codex.ran, reason: codex.reason } },
+  const waitingOn = (by, d) => states.filter(x => x.state === 'open' && x.by === by && (d === undefined || x.disposition === d)).length
+  const waiting = { review: { blocked: waitingOn('review', 'blocked'), raised: waitingOn('review', 'raised') }, user: waitingOn('user') }
+  const record = { dropped: dropped.map(f => ({ headline: f.headline, location: f.location, reason: f.reason })), tracer: '' }
+  return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, waiting, record, codex: { ran: codex.ran, reason: codex.reason } },
     { from: fullPass ? pr.base : args.since, head: pr.head, limitReason: limit ? reason : null })
 }
 
