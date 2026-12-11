@@ -13,7 +13,7 @@ export const defaults = {
   lens: () => ({ findings: [] }),
   consolidator: () => empty,
   codex: () => ({ exit_code: 0, output: JSON.stringify({ findings: [] }), stderr: '' }),
-  verifier: () => ({ threads: [] }),
+  verifier: () => ({ threads: [], findings: [] }),
   'fix-review': () => ({ findings: [] }),
 }
 const kind = label => (label.startsWith('lens-') ? 'lens' : label)

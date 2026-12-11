@@ -32,8 +32,10 @@ export const meta = {
 // It returns the round ready to post as `review`:
 //   { event: 'COMMENT'|'PENDING', commit: pr.head, body, comments: [{ path, line (0 = file-level), body }],
 //     replies: [{ thread, body }], resolve: [thread id], unresolve: [thread id] }
-// Threads the user starts are findings: always blocked, answered by the verifier and counted towards the verdict.
-// Threads anyone else starts are context only.
+// Threads the user starts are findings: always blocked, answered by the verifier in every round and counted towards
+// the verdict; only the user settles one, and once develop has answered it it waits on the user (needs_human).
+// Threads anyone else starts are context only. A reviewer thread is settled by its disposition: blocked by a fix shown
+// with file:line (or the user), raised on the author's answer. A reply may move severity or likelihood on new facts.
 // The result is structured too: status ('reviewed', 'no_change' or 'failed'), verdict (only when reviewed: 'needs_work',
 // 'ready_to_merge' or 'needs_human'), round, full_pass, auto_rounds_left, open ({ blocked, raised }), needs_human, codex,
 // output_tokens, record ({ dropped: [{ headline, location, reason }], tracer }), report (fixed lines the skill prints
@@ -134,8 +136,12 @@ const CONSOLIDATED = obj({
   human_replies: arr(obj({ thread: str, reply: str })),
   note: str,
 })
-const VERIFY = obj({ threads: arr(obj({ id: str, action: oneOf(['resolve', 'still_wrong', 'push_back', 'needs_person', 'none']),
-  basis: oneOf(['fix', 'decline', 'user', 'none']), evidence: str, reply: str })) })
+const VERIFY = obj({
+  threads: arr(obj({ id: str, action: oneOf(['resolve', 'still_wrong', 'push_back', 'needs_person', 'none']),
+    basis: oneOf(['fix', 'decline', 'user', 'none']), evidence: str, reply: str,
+    severity: oneOf([...SEVERITY_VALUES, '']), likelihood: oneOf([...LIKELIHOOD_VALUES, '']), why_changed: str })),
+  findings: arr(FINDING),
+})
 
 let lastLabel = ''
 const ag = (prompt, opts = {}) => { lastLabel = opts.label; return agent(prompt, { agentType: 'dev-work:worker', ...opts }) }
@@ -213,6 +219,16 @@ const findingMark = mark => {
   if (!DISPOSITION_VALUES.includes(disposition)) return null
   const known = (name, values) => { const v = field(mark, name); return values.includes(v) ? v : null }
   return { disposition, kind: known('kind', KIND_VALUES), severity: known('severity', SEVERITY_VALUES), likelihood: known('likelihood', LIKELIHOOD_VALUES) }
+}
+// The values in force on a thread: the latest comment from the reviewer whose marker holds a disposition, else blocked
+// with no other value (a marker from before dispositions, or none). A user's thread carries no such marker.
+const currentValues = th => {
+  for (let i = th.comments.length - 1; i >= 0; i--) {
+    const c = th.comments[i]
+    const m = c.kind === 'reviewer' ? findingMark(c.mark) : null
+    if (m) return m
+  }
+  return { disposition: 'blocked', kind: null, severity: null, likelihood: null }
 }
 const hasDesign = () => args.paths.design !== ''
 const laterRound = () => S.round > 1
@@ -481,47 +497,78 @@ const toVerify = () => findingThreads().filter(t => {
 
 const verifierPrompt = (threads, since) => `${GOAL}
 
-You are the verifier for a later round of this review. The threads listed below are the review's findings and the user's. Earlier rounds posted findings, each in its own thread, and the user may have started threads of their own. The author's side has answered some: develop (the author's agent) says it fixed a finding or declined it, a person may have replied, and someone may have resolved a thread. For each thread below, decide whether the finding is settled and say so in the thread.
+You are the verifier for ${laterRound() ? 'a later round of this review' : 'the first round of this review'}. The threads listed below are the review's findings and the user's. ${laterRound() ? 'Earlier rounds posted findings, each in its own thread, and the user may have started threads of their own.' : 'The user may have started threads of their own.'} The author's side may have answered some: develop (the author's agent) says it fixed a finding or declined it, a person may have replied, and someone may have resolved a thread. For each thread below, decide whether it is settled and say so in the thread.
 
 ${prInfo({ withThreads: false })}
 
-## What changed since the last round
+## ${laterRound() ? 'What changed since the last round' : 'The change'}
 
 \`git diff ${since} ${args.pr.head}\`
 
 ## The threads to answer
 
-Answer each thread listed below; read those threads in \`${args.paths.pr}\` (\`threads[]\`, by \`id\`). In the rules, reviewer means this review's comments, develop the author's agent's, user the user's, and human a teammate's, told apart as the pull request section above says.
+Answer each thread listed below; read those threads in \`${args.paths.pr}\` (\`threads[]\`, by \`id\`), every reply in them, from develop or from a person. In the rules, reviewer means this review's comments, develop the author's agent's, user the user's, and human a teammate's, told apart as the pull request section above says.
 
 ${threads.map(t => `- ${t.id}`).join('\n')}
 
+What each is: ${threads.map(t => `${t.id} ${t.comments[0].kind === 'user' ? 'opened by the user' : `disposition ${t.disposition}`}`).join('; ')}.
+
 ## The rules
 
-For every thread above, return one entry (id, action, basis, evidence, reply):
-- A claimed fix, or a thread whose code was touched: check the code at the head, not the reply. When the fix holds, action resolve, basis fix. When it doesn't, action still_wrong, basis fix, and the reply says what is still wrong.
-- A decline (develop or a person says it will not be changed): when the reasoning holds, action resolve, basis decline. Otherwise push back once, action push_back, basis decline, with specific evidence. When the reviewer already pushed back in this thread, action needs_person, and the reply says what each side holds.
-- A reply from user settles the finding. "Leave it" is action resolve, basis user. "Fix it" is action still_wrong, basis user, and the reply says what is to be fixed. A reply that asks for nothing ("thanks", "agreed") is action none.
-- A thread whose first comment is from user is a finding the user raised: answer it as you answer the reviewer's own. A question in it is settled when it has been answered and the answer is sufficient: action resolve, basis fix, with the file:line that bears out the answer. The user saying in it that it needs no change is action resolve, basis user.
+For every thread above, return one entry (id, action, basis, evidence, reply, severity, likelihood, why_changed):
+- A blocked thread is a failure the review found. It is settled only when the failure case no longer happens at the head and the nearby variants of it no longer happen either: check the code at the head, not the reply, show the case and the variants, and cite the file:line where each is handled. "The change named in a reply is there" is not evidence. When that holds, action resolve, basis fix, with the file:line as evidence. When the case or a variant still fails, action still_wrong, basis fix, and the reply says which and how. A decline never settles a blocked thread: push back once (action push_back, basis decline) with specific evidence; when the reviewer already pushed back in this thread, action needs_person, and the reply says what each side holds.
+- A raised thread is a concern the review wants answered. It is settled on the author's answer: when develop's or a person's reasoning holds, or the code changed to meet it, action resolve with the reply saying why (evidence may be empty). When the answer doesn't hold, push back once as for a blocked thread, or action still_wrong when the case is still open.
+- A thread the user opened is settled only by the user. Whatever develop or you find, you never resolve it yourself: when the user has said it needs no change, action resolve, basis user; when the user has said to fix it, action still_wrong, basis user, and the reply says what is to be fixed. Otherwise action none, or when develop answered it, a reply saying whether the answer holds, with file:line. A question in it is the user's to close.
+- A reply from user in a reviewer's thread settles it: "leave it" is action resolve, basis user; "fix it" is action still_wrong, basis user. A reply that asks for nothing ("thanks", "agreed") is action none. The user's comment has to come after the reviewer's latest comment.
 - A reply from human is the author's side: judge it as you judge develop's. It never settles a finding by itself.
 - No reply and no change: action none.
 - A thread someone else resolved is checked like a claimed fix: reopen it (still_wrong) when the code doesn't hold up.
-- Evidence is a file:line for every resolve except one the user settled. Without it the resolve is not accepted.
+- Read the whole thread. A reply that gives new facts about how likely or how bad the failure is (a condition that rules it out, or one that makes it worse) may change the finding's severity or likelihood: return the new severity and/or likelihood, and say in why_changed what the new fact is. Return them only on such a fact, never to agree or to end an argument; otherwise leave severity, likelihood and why_changed empty.
+- Evidence is a file:line for every resolve of a blocked thread. Without it the resolve is not accepted.
 - Replies are a few lines, cite file:line, and stand alone for a stranger reading the pull request. Never quote the design or refer to anything the reader can't see. Leave reply empty for action none.
-- ${NO_NEW}`
+
+## Findings
+
+While you check a fix, you may find that it doesn't remove the failure elsewhere, or that a nearby variant of the case still fails. Return that in findings: a finding of its own, with lens \`verifier\`, never a reply in the thread. It carries no fix.
+
+${FINDING_GUIDE}
+
+findings: each finding with file (repository-relative; line is the line it is about, 0 for the whole file), headline, kind, severity, likelihood, lens (\`verifier\`), mechanism (why it's wrong, with evidence) and failure_scenario (one concrete case). Return an empty list when there is none.
+
+${NO_NEW}`
 
 // What the verifier's answers turn into, all of it decided here. Ids not in toVerify() are ignored and a missing thread
-// is none. A resolve needs a file:line or the user's own reply; without one it is none.
+// is none. A blocked thread is settled by a fix shown with file:line, or by the user; a raised one by a reply; a thread
+// the user opened only by the user. The user's comment has to come after the reviewer's latest one.
+const userAfterReviewer = t => t.comments.slice(Math.max(t.comments.map(c => c.kind).lastIndexOf('reviewer'), 0) + 1).some(c => c.kind === 'user')
+// develop has answered a thread's latest word: the latest comment that isn't the reviewer's is develop's.
+const developHasLastWord = t => {
+  const others = t.comments.filter(c => c.kind !== 'reviewer')
+  return others.length > 0 && others[others.length - 1].kind === 'develop'
+}
+const CLOSED_BY_ROUTE = ['backlog', 'drop']
 const applyAnswers = answers => {
   const pending = new Map(toVerify().map(t => [t.id, t]))
   const given = new Map(list(answers).filter(x => isStr(x.id) && pending.has(x.id)).map(x => [x.id, x]))
   const out = { replies: [], resolve: [], unresolve: [], states: [], needsHuman: [], settled: 0 }
-  const mark = state => `\n\n${MARK(S.round, { reply: state })}`
+  // A reply's marker carries the four values when the reply moved them.
+  const mark = (state, now) => `\n\n${MARK(S.round, now
+    ? { reply: state, disposition: now.disposition, ...(now.kind ? { kind: now.kind } : {}), severity: now.severity, likelihood: now.likelihood }
+    : { reply: state })}`
   const opener = t => (t.comments[0].kind === 'user' ? 'user' : 'review')
   const says = (t, action) => {
     const v = given.get(t.id) || {}
     const reply = isStr(v.reply) ? v.reply.trim() : ''
     if (action === 'none' || reply === '') return null
     return { v, reply }
+  }
+  // New values from a reply that gives a reason for them and moves the pair; the disposition is routed again, the kind is kept.
+  const movedValues = (t, v) => {
+    if (opener(t) === 'user' || !isStr(v.why_changed) || v.why_changed.trim() === '') return null
+    const severity = SEVERITY_VALUES.includes(v.severity) ? v.severity : t.severity
+    const likelihood = LIKELIHOOD_VALUES.includes(v.likelihood) ? v.likelihood : t.likelihood
+    if (!severity || !likelihood || (severity === t.severity && likelihood === t.likelihood)) return null
+    return { disposition: route(severity, likelihood, args.robustness), kind: t.kind, severity, likelihood }
   }
   const needs = (t, why) => out.needsHuman.push({ thread: t.id, url: t.url, why })
   for (const t of findingThreads()) {
@@ -531,32 +578,36 @@ const applyAnswers = answers => {
     // (a resolve with no file:line, a still_wrong with no reply), has no answer.
     const answeredNone = !!v && v.action === 'none'
     if (action === 'resolve') {
-      // The user's comment has to come after the reviewer's latest one; an older 'fix it' is not a settlement.
-      const byUser = v.basis === 'user' && t.comments.slice(Math.max(t.comments.map(c => c.kind).lastIndexOf('reviewer'), 0) + 1).some(c => c.kind === 'user')
-      if (!byUser && !(isStr(v.evidence) && EVIDENCE_RE.test(v.evidence))) action = 'none'
+      const byUser = v.basis === 'user' && userAfterReviewer(t)
+      const fixed = v.basis === 'fix' && isStr(v.evidence) && EVIDENCE_RE.test(v.evidence)
+      const settles = opener(t) === 'user' ? byUser : t.disposition === 'blocked' ? fixed || byUser : true
+      if (!settles) action = 'none'
     }
     if (action === 'push_back') {
       if (t.comments.slice(1).some(c => c.kind === 'reviewer' && field(c.mark, 'reply') === 'pushback')) action = 'needs_person'
     }
     const s = says(t, action)
     let state = priorState(t)
+    let disposition = t.disposition
+    const now = s ? movedValues(t, v) : null
+    if (now) disposition = now.disposition
     if (!s) action = 'none'
     else if (action === 'resolve') {
-      const cite = v.basis === 'user' ? '' : ` (${v.evidence.trim()})`
-      out.replies.push({ thread: t.id, body: `${SETTLED} ${s.reply}${cite}${mark('settled')}` })
+      const cite = v.basis !== 'user' && isStr(v.evidence) && v.evidence.trim() ? ` (${v.evidence.trim()})` : ''
+      out.replies.push({ thread: t.id, body: `${SETTLED} ${s.reply}${cite}${mark('settled', now)}` })
       if (S.mine && !t.resolved) out.resolve.push(t.id)
       out.settled++
       state = 'closed'
     } else if (action === 'still_wrong') {
-      out.replies.push({ thread: t.id, body: `${STILL} ${s.reply}${mark('still_open')}` })
+      out.replies.push({ thread: t.id, body: `${STILL} ${s.reply}${mark('still_open', now)}` })
       if (S.mine && t.resolved) out.unresolve.push(t.id)
       state = 'open'
     } else if (action === 'push_back') {
-      out.replies.push({ thread: t.id, body: `${PUSHBACK} ${s.reply}${mark('pushback')}` })
+      out.replies.push({ thread: t.id, body: `${PUSHBACK} ${s.reply}${mark('pushback', now)}` })
       state = 'open'
     } else if (action === 'needs_person') {
-      out.replies.push({ thread: t.id, body: `${NEEDS} ${s.reply}${mark('needs_person')}` })
-      needs(t, s.reply)
+      out.replies.push({ thread: t.id, body: `${NEEDS} ${s.reply}${mark('needs_person', now)}` })
+      if (!CLOSED_BY_ROUTE.includes(disposition)) needs(t, s.reply)
       state = 'needs_person'
     } else action = 'none'
     if (action === 'none') {
@@ -570,7 +621,14 @@ const applyAnswers = answers => {
       else if (r === 'needs_person') state = 'needs_person'
     }
     if (action === 'none' && state === 'needs_person') needs(t, `waiting on a person since round ${field(latestReviewerComment(t).mark, 'round')}`)
-    out.states.push({ disposition: t.disposition, state, by: opener(t) })
+    // A finding the reply moved to backlog or drop is out of the count.
+    if (CLOSED_BY_ROUTE.includes(disposition)) state = 'closed'
+    // A thread the user opened that develop has answered waits on the user, who alone can settle it.
+    else if (opener(t) === 'user' && state === 'open' && developHasLastWord(t)) {
+      state = 'waiting_user'
+      needs(t, 'answered; waiting on the user')
+    }
+    out.states.push({ disposition, state, by: opener(t), url: t.url })
   }
   return out
 }
@@ -776,7 +834,13 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 const summaryMark = ({ round, fullPass, verdict, left }) => `<!-- dev-work:review round=${round} full=${fullPass} verdict=${verdict} auto_rounds_left=${left} -->`
 // fixable: blocked threads waiting on a fix (parked ones are listed as waiting on a person); raisedOpen: raised threads
 // still open; backlog: this round's findings routed for later, listed and never counted.
-const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting, backlog, note, limit, reason, rounds, left, settled = 0, found = {} }) => {
+// What a count stands on: the open threads behind it, then how many of it are new in this round.
+const behind = (links, fresh) => {
+  const parts = links.map(u => `[thread](${u})`)
+  if (fresh > 0 && parts.length) parts[parts.length - 1] += ` and ${fresh} new in this round`
+  return parts.length ? ` (${parts.join(', ')})` : ''
+}
+const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting, backlog, note, limit, reason, rounds, left, settled = 0, found = {}, links = {} }) => {
   const parts = [fullPass ? `**Round ${round}: full review.**` : `**Round ${round}: review of the changes since round ${since}.**`]
   // A recap of what this round did, from its counts.
   const kinds = ['blocked', 'raised'].filter(k => found[k] > 0).map(k => `${found[k]} ${EMOJI[k]}`)
@@ -785,13 +849,13 @@ const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting
   if (fullPass && since !== null) recap += ` Ran a full re-review because ${reason.replace(/[.\s]+$/, '')}; the round count restarts.`
   parts.push(recap)
   // Where the review stands. Never "done": the round has just finished, so say what is left.
-  const links = waiting.filter(w => w.url).map(w => w.url).join(', ')
+  const waitLinks = waiting.filter(w => w.url).map(w => w.url).join(', ')
   if (verdict === 'needs_work') {
-    parts.push(`Another round is needed: ${fixable} ${EMOJI.blocked} waiting on fixes.${links ? ` Also waiting on a person: ${links}.` : ''}`)
+    parts.push(`Another round is needed: ${fixable} ${EMOJI.blocked} waiting on fixes${behind(links.blocked || [], found.blocked || 0)}.${waitLinks ? ` Also waiting on a person: ${waitLinks}.` : ''}`)
   } else if (verdict === 'needs_human') {
-    parts.push(`Only threads that need a person's judgement are left${links ? `: ${links}` : ''}.`)
+    parts.push(`Only threads that need a person's judgement are left${waitLinks ? `: ${waitLinks}` : ''}.`)
   } else {
-    parts.push(`Found nothing left to address. Recommend merging.${raisedOpen > 0 ? ` ${plural(raisedOpen, `${EMOJI.raised} is`, `${EMOJI.raised} are`)} still open.` : ''}`)
+    parts.push(`Found nothing left to address. Recommend merging.${raisedOpen > 0 ? ` ${plural(raisedOpen, `${EMOJI.raised} is`, `${EMOJI.raised} are`)} still open${behind(links.raised || [], found.raised || 0)}.` : ''}`)
   }
   if (limit) parts.push(limit)
   if (left === 0) parts.push(rounds === ROUND_LIMIT ? `Round ${ROUND_LIMIT} of ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.` : `Round ${rounds}; the limit is ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.`)
@@ -807,18 +871,19 @@ const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting
 
 // ---- Verdict rule ----
 
-// states: [{ disposition, state: 'open'|'closed'|'needs_person', by: 'review'|'user' }]
+// states: [{ disposition, state: 'open'|'closed'|'needs_person'|'waiting_user', by: 'review'|'user', url? }]
+// waiting_user: a thread the user opened that develop has answered, with nothing from the user since.
 const openCounts = states => {
-  const n = d => states.filter(x => x.disposition === d && (x.state === 'open' || x.state === 'needs_person')).length
+  const n = d => states.filter(x => x.disposition === d && x.state !== 'closed').length
   return { blocked: n('blocked'), raised: n('raised') }
 }
 // The reviewer's verdict on the threads as they stand once the round is posted. A blocked thread the author can still
 // act on is needs_work, wherever in the PR it was found. Otherwise a blocked thread waiting on a person, or a full pass
-// the limit blocked, is needs_human. Otherwise ready_to_merge. Raised and polish threads never change it, and the round
+// the limit blocked, is needs_human, as is a blocked thread waiting on the user. Otherwise ready_to_merge. Raised and polish threads never change it, and the round
 // limit is not a verdict.
 const verdictOf = (states, { capped }) => {
   if (states.some(x => x.state === 'open' && x.disposition === 'blocked')) return 'needs_work'
-  if (capped || states.some(x => x.state === 'needs_person' && x.disposition === 'blocked')) return 'needs_human'
+  if (capped || states.some(x => (x.state === 'needs_person' || x.state === 'waiting_user') && x.disposition === 'blocked')) return 'needs_human'
   return 'ready_to_merge'
 }
 
@@ -849,8 +914,8 @@ const main = async () => {
     const comments = t.comments.map(c => ({ ...c, kind: who(c) }))
     const th = { ...t, disposition: null, kind: null, severity: null, likelihood: null, comments }
     if (comments[0].kind === 'reviewer') {
-      // A marker with no known disposition (one written before dispositions, or none) fails closed to blocked.
-      Object.assign(th, findingMark(comments[0].mark) || { disposition: 'blocked' })
+      // The latest marker holding a disposition is in force; with none, the thread fails closed to blocked.
+      Object.assign(th, currentValues(th))
       reviewerThreads.push(th)
     } else if (comments[0].kind === 'user') {
       // A thread the user opens is blocked, whatever it says.
@@ -891,11 +956,13 @@ const main = async () => {
     ? `A full review was warranted (${reason}) but the limit of two per pull request was reached, so this needs a person.`
     : null
 
-  // Later rounds: answer each earlier finding's thread before looking for anything new.
-  const stale = S.round > 1 ? toVerify() : []
+  // Answer the open threads before looking for anything new: the earlier findings' in a later round, and the user's own
+  // in any round. A fix that leaves the failure elsewhere comes back as a finding of the verifier's.
+  const stale = toVerify()
   const answered = stale.length
     ? must(await ag(verifierPrompt(stale, from()), { label: 'verifier', phase: 'Verify', ...tier('opus'), schema: VERIFY }), 'verifier')
-    : { threads: [] }
+    : { threads: [], findings: [] }
+  addRaw('verifier', answered.findings)
   const applied = applyAnswers(answered.threads)
 
   const surfaces = list(scout.surfaces).filter(s => isStr(s.file))
@@ -928,12 +995,14 @@ const main = async () => {
   const replies = list(c.human_replies).filter(h => humanIds.has(h.thread) && isStr(h.reply) && h.reply.trim())
     .map(h => ({ thread: h.thread, body: `${h.reply.trim()}\n\n${MARK(S.round)}` }))
 
+  const openUrls = d => applied.states.filter(x => x.disposition === d && x.state === 'open' && x.url).map(x => x.url)
   const review = {
     event: S.mine ? 'COMMENT' : 'PENDING',
     commit: pr.head,
     body: summary({ round: S.round, fullPass, since: S.last ? S.last.round : null, verdict, fixable, raisedOpen: open.raised, waiting: applied.needsHuman, backlog, note: c.note, limit, reason, rounds: count, left,
       settled: applied.settled,
-      found: posted.reduce((n, f) => ({ ...n, [f.disposition]: (n[f.disposition] || 0) + 1 }), {}) }),
+      found: posted.reduce((n, f) => ({ ...n, [f.disposition]: (n[f.disposition] || 0) + 1 }), {}),
+      links: { blocked: openUrls('blocked'), raised: openUrls('raised') } }),
     comments: posted.map(f => ({ path: f.path, line: f.line, body: render(f, S.round) })),
     replies: [...applied.replies, ...replies],
     resolve: applied.resolve,
