@@ -10,7 +10,9 @@ export const meta = {
 //   inputs       [{ name, description }] for files the session staged in .dev-work/inputs/
 //   pr_template  the PR template's text
 //   base         the commit the branch starts from (40 hex)
-//   feedback     for a review round: [{ id, text }] from the PR's review and the user
+//   feedback     for a review round: [{ id, disposition: 'blocked'|'raised'|'polish', text, path?, start_line?, line?,
+//                replacement? }], the reviewer's findings and the user's clear edits; develop answers discussion itself.
+//                A polish item with no start_line is the single line `line`.
 //   round, pr    the round number and the PR's current description
 //   head         for a review round: the branch's commit id before the round
 //   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog,
@@ -110,6 +112,10 @@ const IMPL = obj({
   red: { type: 'string', description: 'the test command and its failing output before you implemented, or "not applicable: " and why' },
 }, ['status', 'head_sha', 'summary', 'report', 'red'])
 const REVIEW = obj({ spec_verdict: { type: 'string', enum: ['pass', 'fail'] }, cannot_verify: arr(str), quality_verdict: { type: 'string', enum: ['Approved', 'Needs fixes'] }, findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
+const ANSWERS = ['change', 'reply', 'question']
+const FEEDBACK_FIX = { ...IMPL, properties: { ...IMPL.properties, items: arr(obj({ id: str, answer: oneOf(ANSWERS), reason: str })) }, required: [...IMPL.required, 'items'] }
+const POLISHED = obj({ decisions: arr(obj({ id: str, accept: bool, reason: str })), head_sha: SHA, test_command: str })
+const POLISH_CHECK = obj({ commits: int, diff: str, test_exit: int })
 const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING) })
 const FINAL = obj({ summary: str, ready: oneOf(['Yes', 'No', 'With fixes']), findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
 // A finding counts as addressed only with evidence: a bare "addressed" from a quick look doesn't close it.
@@ -117,7 +123,38 @@ const closed = rr => new Set(rr.results.filter(r => r.addressed && (r.evidence |
 const QUESTION = obj({ question: str, reason: { type: 'string', enum: ['expensive to reverse', 'scope creep'] }, why: str, if_guessed: str, options: arr(str), recommendation: str })
 const RULINGS = { rulings: arr(str), question: QUESTION }
 // The invisible line /dev-work:review reads to tell develop's replies from a person's.
-const DEV_MARK = r => `<!-- dev-work:develop round=${r} status=pending_review -->`
+const DEV_MARK = (r, status, answer) => `<!-- dev-work:develop round=${r} status=${status} answer=${answer} -->`
+// Whether a polish commit's `git diff -U0` stays inside the accepted suggestions: every file is an accepted suggestion's
+// path, every hunk's old range lies inside the lines of one accepted suggestion on that path, and every line the hunk
+// adds is a line of that suggestion's replacement. A pure insertion (old count 0) sits after old line a, so it may
+// follow the line before the range or any line in it.
+const polishInside = (diff, accepted) => {
+  const lines = String(diff || '').split('\n')
+  let file = null, hunk = null, rest = [0, 0]
+  for (const l of lines) {
+    if (rest[0] > 0 || rest[1] > 0) {
+      if (l.startsWith('\\')) continue
+      if (l.startsWith('-')) rest[0]--
+      else if (l.startsWith('+')) {
+        rest[1]--
+        if (!hunk.replacement.split('\n').includes(l.slice(1))) return false
+      } else { rest[0]--; rest[1]-- }
+      continue
+    }
+    if (l.startsWith('diff ')) file = null
+    else if (l.startsWith('+++ ')) { const m = /^\+\+\+ b\/(.*)$/.exec(l); file = m ? m[1] : false; if (file === false) return false }
+    else if (l.startsWith('@@')) {
+      const m = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l)
+      if (!m || file === null) return false
+      const a = Number(m[1]), b = m[2] === undefined ? 1 : Number(m[2])
+      const c = m[3] === undefined ? 1 : Number(m[3])
+      hunk = accepted.find(f => f.path === file && (b === 0 ? a >= f.start_line - 1 && a <= f.line : a >= f.start_line && a + b - 1 <= f.line))
+      if (!hunk) return false
+      rest = [b, c]
+    }
+  }
+  return true
+}
 const asks = r => !!(r && r.question && typeof r.question.question === 'string' && r.question.question.trim())
 const ASKING = `Return a question for the user only when a wrong guess would be expensive to reverse (a large part would have to be rebuilt, or something would ship that loses data or breaks users' trust), or when doing it would be significant scope creep beyond what the design asked for, so the user decides whether it is now or later. Anything cheap to reverse is a ruling, not a question. A question gives the question in plain terms, reason (expensive to reverse or scope creep) and why, if_guessed (what goes wrong if you guess), the options, and your recommendation. Leave question out when you have none.`
 
@@ -238,13 +275,10 @@ const reportOf = r => {
   const lines = []
   if (review) {
     const outs = Object.values(r.outcome || {})
-    const kind = p => outs.filter(o => String(o).startsWith(p)).length
-    const rerouted = kind('re-routed')
-    const open = A.feedback.filter((f, i) => !(r.outcome || {})[f.id || `PR${R}-${i + 1}`]).length
-    const addressed = outs.length - rerouted
-    const comments = list([[addressed, 'addressed'], [rerouted, 're-routed'], [open, 'open']])
-    lines.push(`- ${prefix}: ${range}${comments ? `. Comments: ${comments}` : ''}`)
+    const threads = list([[outs.filter(o => o === 'change').length, 'changed'], [outs.filter(o => o === 'reply').length, 'replied'], [outs.filter(o => o === 'question').length, 'asked']])
+    lines.push(`- ${prefix}: ${range}${threads ? `. Threads: ${threads}` : ''}`)
     if (r.pr_body) lines.push('- Description: updated')
+    if (r.polish) lines.push(`- Polish: ${r.polish}`)
     return lines.join('\n')
   }
   const built = counted.filter(t => ['done', 'kept'].includes(t.state)).length
@@ -527,19 +561,28 @@ Write every decision as "Ruling: <what you decided>; why: <why>; cost if wrong: 
 // second list the fixer fixes or declines, never re-reviewed. What a re-review reports is routed with `prefix`:
 // blocked joins the open findings, raised the next round's second list. Returns the blocked findings still open, the
 // new head, the fix reports, and the raised findings and polish no fixer has been given yet.
-const fixLoop = async ({ open, raised = [], polish = [], head, model, label, phase, fixPrompt, task, constraints, focus, idPrefix, prefix, onRound, track = () => {} }) => {
+const fixLoop = async ({ open, raised = [], polish = [], head, model, label, phase, fixPrompt, task, constraints, focus, idPrefix, prefix, onRound, track = () => {}, answers = null }) => {
   const reports = []
   let extra = { raised, polish }
   const show = () => track(open.concat(extra.raised))
   show()
-  for (let round = 1; open.length && round <= CAP; round++) {
+  for (let round = 1; (open.length || (answers && round === 1 && extra.raised.length)) && round <= CAP; round++) {
     const fixBase = head, fixModel = round <= 3 ? model : up(model)
-    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `${label}-fix-r${round}`, phase, schema: IMPL, model: fixModel, effort: effort(fixModel) })
+    const given = open.concat(extra.raised)
+    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `${label}-fix-r${round}`, phase, schema: answers ? FEEDBACK_FIX : IMPL, model: fixModel, effort: effort(fixModel) })
     if (!fix) return { open, head, reports, failed: `${label} fix round ${round}` }
     extra = { raised: [], polish: [] }
     head = branchHead = fix.head_sha
     reports.push(`Fix round ${round}:\n${fix.report}`)
     show()
+    // A review round's fixer answers each item: one answered with a reply or a question leaves the loop, and an
+    // item it does not mention counts as a change. Only changes are re-reviewed.
+    if (answers) {
+      const said = new Map((fix.items || []).map(i => [i.id, i]))
+      for (const f of given) { const i = said.get(f.id); answers[f.id] = { answer: i && ANSWERS.includes(i.answer) ? i.answer : 'change', reason: i ? i.reason : '' } }
+      open = open.filter(f => answers[f.id].answer === 'change')
+      if (!open.length) { show(); onRound(round); continue }
+    }
     const rr = await ag(reReviewPrompt({ task, constraints, focus, findings: fmt(open), reports: reports.join('\n\n'), fixBase, head, idPrefix: `${idPrefix}R${round}-` }),
       { label: `${label}-re-review-r${round}`, phase, schema: REREVIEW, model: 'sonnet', effort: 'medium' })
     if (!rr) return { open, head, reports, failed: `${label} re-review round ${round}` }
@@ -652,17 +695,56 @@ const arbiterQuestion = held => ({
 // The run, wrapped so that an agent call that throws (a usage limit, an expired login) still ends with a
 // failed result carrying the state above. The body keeps its indentation to keep the diff readable.
 const main = async () => {
-// ---------- Review feedback: fix rounds on a review of the PR, then the replies ----------
+// ---------- Review feedback: polish, then fix rounds on the threads, then the replies ----------
 if (A.feedback) {
   phase('Review feedback')
   branchHead = A.head || A.base
   const R = A.round || 1
-  let open = A.feedback.map((f, i) => ({ id: f.id || `PR${R}-${i + 1}`, disposition: 'blocked', text: f.text }))
+  const items = A.feedback.map((f, i) => ({ ...f, id: f.id || `PR${R}-${i + 1}`, disposition: f.disposition || 'blocked' }))
+  const polishItems = items.filter(f => f.disposition === 'polish')
+  const blocked = items.filter(f => f.disposition === 'blocked')
+  const raisedNow = items.filter(f => f.disposition === 'raised')
   const task = `Review round ${R} on the pull request for this branch. The design:\n\n${A.design}\n\nThe pull request's description:\n\n${A.pr || '(none)'}`
-  const outcome = {}
+  const outcome = {}, answers = {}, replies = []
+  let head = A.head, polishState = '', polishPassed = true, decisions = new Map()
+
+  // Polish first, on the reviewed head, so its line numbers are the ones the suggestions were written against.
+  if (polishItems.length) {
+    const span = f => ({ ...f, start_line: Number.isInteger(f.start_line) ? f.start_line : f.line })
+    const ps = polishItems.map(span)
+    const pr = await ag(`These are open polish suggestions on the pull request for this branch, written against the code at commit ${A.head}. Read all of them at once. For each, accept it or decline it with a one-line reason: accept it when it makes the code clearer or more correct and breaks nothing, decline it when it doesn't or contradicts the design. Make every accepted edit, and only those, in one commit on this branch, then run the tests that cover what you changed. If you accept nothing, make no commit. ${LOCAL} ${NO_SUB}
+
+## The Design
+
+${A.design}
+
+## The Suggestions
+
+${ps.map(f => `- ${f.id} (${f.path}, lines ${f.start_line}-${f.line}): ${f.text}\n  Replace those lines with exactly:\n${fenced(f.replacement)}`).join('\n')}
+
+Return decisions with one entry for every suggestion above. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed. test_command is the command you ran for the tests, or an empty string if you ran none.`,
+      { label: `round-${R}-polish`, phase: 'Review feedback', schema: POLISHED, model: 'sonnet', effort: 'medium' })
+    if (!pr) return result('failed', { stage: 'round polish' })
+    decisions = new Map(pr.decisions.map(d => [d.id, d]))
+    const accepted = ps.filter(f => (decisions.get(f.id) || {}).accept)
+    if (accepted.length) {
+      head = branchHead = pr.head_sha
+      const ck = await ag(`Run these three commands in this checkout and report their results. You change nothing and judge nothing.
+1. \`git rev-list --count ${A.head}..${pr.head_sha}\`: return the number as commits.
+2. \`git diff -U0 ${A.head} ${pr.head_sha}\`: return its output verbatim as diff.
+3. ${pr.test_command ? `\`${pr.test_command}\`: return its exit status as test_exit.` : 'There is no test command: return 1 as test_exit.'}`,
+        { label: `round-${R}-polish-check`, phase: 'Review feedback', schema: POLISH_CHECK, model: 'haiku', effort: 'low' })
+      if (!ck) return result('failed', { stage: 'round polish check' })
+      polishPassed = ck.commits === 1 && ck.test_exit === 0 && polishInside(ck.diff, accepted)
+      polishState = polishPassed ? 'applied' : 'sent back for a normal round'
+    }
+  }
+  const polishStatus = () => items.every(f => f.disposition === 'polish') && polishPassed ? 'ready_to_merge' : 'pending_review'
+
+  let open = blocked.map(f => ({ id: f.id, disposition: 'blocked', text: f.text }))
   const loop = await fixLoop({
-    open, head: A.head, model: 'sonnet', label: `round-${R}`, phase: 'Review feedback', task, idPrefix: `PR${R}-`, prefix: `round ${R}`,
-    fixPrompt: (round, reports, items, extra) => `A reviewer left this feedback on the pull request for this branch. ${round <= 3 ? `Fix round ${round} of ${CAP}.` : `Earlier attempts are below; you own the remaining items now.`}
+    open, raised: raisedNow.map(f => ({ id: f.id, disposition: 'raised', text: f.text })), head, model: 'sonnet', label: `round-${R}`, phase: 'Review feedback', task, idPrefix: `PR${R}-`, prefix: `round ${R}`, answers,
+    fixPrompt: (round, reports, items, extra) => `These are open threads on the pull request for this branch. Answer each with one of three things: a change, a reply that changes nothing and gives the reason, or a question. ${round <= 3 ? `Fix round ${round} of ${CAP}.` : `Earlier attempts are below; you own the remaining items now.`}
 
 ## The Design
 
@@ -673,14 +755,22 @@ ${A.design}
 ${A.pr || '(none)'}
 
 Read what the branch changes with \`git diff ${A.base}..HEAD\` as needed.${INPUTS}
-${reports.length ? `\n## Earlier Fix Reports\n\n${reports.join('\n\n')}\n` : ''}
-## The Feedback
+${reports.length ? `\n## Earlier Fix Reports\n\n${reports.join('\n\n')}\n` : ''}${items.length ? `
+## Blocked Threads
 
 ${fmt(items)}
-${unreviewed(extra) ? `\n${unreviewed(extra)}\n` : ''}
-Address each item, re-run the tests that cover what you change, and commit. If an item is wrong or would contradict the design, don't change code for it: explain why in your report. ${LOCAL} ${NO_SUB}
 
-Return in report, per item: what changed, or why nothing should change, with evidence; the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed.`,
+For each of these, write a test that reproduces the failure before fixing. If you can't make the test fail, answer reply: dispute the finding with the test as evidence and change nothing. Otherwise answer change.
+` : ''}${extra.raised.length ? `
+## Raised Threads
+
+${fmt(extra.raised)}
+
+For each of these the default is a fix, answered change. Decline one only with a reason, answered reply. These are not re-reviewed.
+` : ''}
+If an item is wrong or would contradict the design, don't change code for it: answer reply and say why. If you can't tell what an item asks, answer question and say what is unclear. Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
+
+Return in items one entry for every thread above: its id, its answer (change, reply or question) and a reason of a sentence or two. In report, per item: what changed, or why nothing should change, with evidence; the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed.`,
     onRound: () => {},
     track: o => setOpen(`round ${R}`, o),
   })
@@ -689,38 +779,52 @@ Return in report, per item: what changed, or why nothing should change, with evi
   if (rx.failed) return result('failed', { stage: rx.failed })
   if (rx.head) loop.head = rx.head
   setOpen(`round ${R}`, loop.open)
-  A.feedback.forEach((f, i) => { const id = f.id || `PR${R}-${i + 1}`; if (!loop.open.find(o => o.id === id)) outcome[id] = 'addressed' })
+  for (const f of items) if (f.disposition !== 'polish' && !loop.open.find(o => o.id === f.id)) outcome[f.id] = (answers[f.id] || { answer: 'change' }).answer
   if (loop.open.length) {
     const r = await arbitrate({ open: loop.open, reports: loop.reports, label: `round-${R}`, phase: 'Review feedback', prefix: `round ${R}` })
     if (r.failed) return result('failed', { stage: r.failed })
     if (r.held.length) { setOpen(`round ${R}`, r.held); return pause(arbiterQuestion(r.held), `round ${R}`, { round: R, feedback: A.feedback, held: r.held }) }
     setOpen()
-    for (const f of loop.open) outcome[f.id] = 're-routed after the builder\'s case and the arbiter'
+    for (const f of loop.open) { outcome[f.id] = 'reply'; answers[f.id] = { answer: 'reply', reason: `the finding was re-routed after the builder's case and an independent arbiter: ${rerouted.find(x => x.startsWith(`round ${R} ${f.id} `)) || ''}` } }
   }
-  phase('Write-up')
-  const w = await ag(`Write the replies to a review of a pull request, for a reader who knows only the pull request. Read what the round changed with \`git log\` and \`git diff\` on this branch as needed; change nothing.
+  const status = polishStatus()
+  // Polish replies are built by code: an accepted suggestion says where it landed, a declined one gives its reason.
+  for (const f of polishItems) {
+    const d = decisions.get(f.id)
+    const accepted = !!(d && d.accept)
+    outcome[f.id] = accepted ? 'change' : 'reply'
+    const text = accepted ? (polishPassed ? `Applied in ${String(head).slice(0, 7)}.` : `Applied in ${String(head).slice(0, 7)}, but the commit did not pass its check, so this goes back for a normal review.`) : String((d && d.reason) || 'Not applied.')
+    replies.push({ id: f.id, reply: `${text}\n\n${DEV_MARK(R, status, outcome[f.id])}` })
+  }
+  let pr_body = ''
+  const rest = items.filter(f => f.disposition !== 'polish')
+  if (rest.length) {
+    phase('Write-up')
+    const w = await ag(`Write the replies to a review of a pull request, for a reader who knows only the pull request. Read what the round changed with \`git log\` and \`git diff\` on this branch as needed; change nothing.
 
 ## The Pull Request's Description
 
 ${A.pr || '(none)'}
 
-## The Feedback and What Happened
+## The Threads and What Happened
 
-${A.feedback.map((f, i) => { const id = f.id || `PR${R}-${i + 1}`; return `- ${id}: ${f.text}\n  Outcome: ${outcome[id] || 'open'}` }).join('\n')}
+${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
 
 ## The Round's Rulings
 
 ${rulings.filter(x => x.startsWith(`Round ${R}`)).join('\n') || '(none)'}
 
 For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
-- "Fixed in <short commit id>: <what changed>. Test: <name>." when it was fixed;
-- "Not changed: <the reason, concrete>." when it wasn't;
-- "Partly: <what was done, and what wasn't and why>." when only some of it was;
-- "Question: <what's unclear>." when the item can't be acted on as written.
+- "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
+- "Not changed: <the reason, concrete>." when the outcome is reply;
+- "Question: <what's unclear>." when the outcome is question.
 No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the round changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
-    { label: `round-${R}-write-up`, phase: 'Write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
-  if (!w) return result('failed', { stage: 'round write-up' })
-  return result('done', { pr_status: 'pending_review', final_head: loop.head, round: R, outcome, replies: w.replies.map(x => ({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R)}` })), pr_body: w.pr_body ? withFooter(w.pr_body) : '' })
+      { label: `round-${R}-write-up`, phase: 'Write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
+    if (!w) return result('failed', { stage: 'round write-up' })
+    for (const x of w.replies) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
+    pr_body = w.pr_body ? withFooter(w.pr_body) : ''
+  }
+  return result('done', { pr_status: status, final_head: loop.head || head, round: R, outcome, replies, pr_body, ...(polishState ? { polish: polishState } : {}) })
 }
 
 // ---------- Plan ----------
