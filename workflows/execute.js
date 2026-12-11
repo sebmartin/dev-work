@@ -31,6 +31,52 @@ export const meta = {
 // process and wording, with text in and out
 // instead of brief, report and diff files. Following later Superpowers changes is a deliberate step.
 const A = args
+
+// ---- shared routing: begin ----
+// Copied byte for byte into workflows/review-wf.js and workflows/execute.js; tests/routing.test.mjs fails if the copies
+// differ. Execute's DISPOSITIONS (re-plan dispositions) is a different thing and keeps its name.
+const KIND_VALUES = ['defect', 'completeness', 'robustness', 'maintainability']
+const SEVERITY_VALUES = ['high', 'medium', 'low']
+const LIKELIHOOD_VALUES = ['likely', 'plausible', 'remote']
+const ROBUSTNESS_LEVELS = ['prototype', 'personal', 'production']
+const DISPOSITION_VALUES = ['blocked', 'raised', 'polish', 'backlog', 'drop']
+// Columns: likely, plausible, remote.
+const ROUTES = {
+  personal: {
+    high: ['blocked', 'blocked', 'raised'],
+    medium: ['blocked', 'blocked', 'backlog'],
+    low: ['raised', 'backlog', 'drop'],
+  },
+  production: {
+    high: ['blocked', 'blocked', 'raised'],
+    medium: ['blocked', 'blocked', 'raised'],
+    low: ['raised', 'backlog', 'drop'],
+  },
+  prototype: {
+    high: ['blocked', 'blocked', 'raised'],
+    medium: ['blocked', 'raised', 'drop'],
+    low: ['drop', 'drop', 'drop'],
+  },
+}
+// An unknown severity or likelihood fails closed to blocked; an unknown level is read as production.
+const route = (severity, likelihood, level) => {
+  const table = ROUTES[Object.hasOwn(ROUTES, level) ? level : 'production']
+  const row = Object.hasOwn(table, severity) ? table[severity] : null
+  const column = LIKELIHOOD_VALUES.indexOf(likelihood)
+  return row && column >= 0 ? row[column] : 'blocked'
+}
+// Only a line of its own sets the level, so prose or backticks that quote the line never do.
+const ROBUSTNESS_RE = /^Robustness:[ \t]*(prototype|personal|production)[ \t]*$/m
+const robustnessOf = text => (typeof text === 'string' && (text.match(ROBUSTNESS_RE) || [])[1]) || 'production'
+const TEST_WEAKENING = `Test weakening. A change that weakens an existing test is a blocking finding unless the design or the pull request's description names it and says why. Weakening is anything that lets a test pass in more cases than before: removing or loosening an assertion, skipping a test, adding an exception or an entry to an allowed list, or changing shared test code that decides whether a result passes, such as helpers, matchers, fixtures and stand-ins. Making a test stricter, turning a skipped test back on, and removing an exception the code no longer needs aren't weakening. Read every change to a test file or shared test code that existed before this change with that question. A weakened test is high severity: a check that passes when it should fail.`
+const FINDING_GUIDE = [
+  'A finding is about a failure: what goes wrong, the mechanism, and a concrete case where it happens. It carries no fix, at any severity: never a fix or a prescribed change. It may name a pattern elsewhere in the repository as context, never as a prescription.',
+  'Kind, for the reader: defect, completeness (part of the spec, a use case or an edge case missing), robustness, or maintainability.',
+  'Severity, by what happens if the failure occurs. high: a wrong result nobody notices; data or secrets lost or exposed; a design anti-goal broken; a check that passes when it should fail, including a regression CI would let through. medium: a visible failure someone has to work around, re-run or fix by hand. low: nothing goes wrong now; the cost is paid later by whoever maintains or changes the code.',
+  'Likelihood, of the failure case. likely: the main path, or a use the tracer found. plausible: realistic but uncommon (a re-run, a missing mount, a typo in a config file). remote: needs conditions nobody is known to hit; the finding names them.',
+  'Plan or design text is never a reason to lower severity.',
+].join(' ')
+// ---- shared routing: end ----
 let lastLabel = ''
 const ag = (prompt, opts = {}) => { lastLabel = opts.label; return agent(prompt, { agentType: 'dev-work:worker', ...opts }) }
 const CAP = 5
