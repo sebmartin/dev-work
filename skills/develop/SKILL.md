@@ -51,6 +51,8 @@ The PR is the record for reviewers and for anyone reading the history later: the
 
 ## 1. Where the todo stands
 
+Before anything else, run `<plugin root>/scripts/session-role.sh develop ${CLAUDE_SESSION_ID}` (the plugin root is two levels up from this skill's directory). On a non-zero exit, stop and print its message, doing nothing else. A session that already ran `/dev-work:review` never develops, because an agent that judged the code must not write its fixes.
+
 Check where the session started: it must be a directory that contains the repository (the folder holding the user's repositories, or the repository itself), because the session has to enter a worktree of that repository. If it isn't, stop: tell the user to start a session there, resume the thread, and run `/dev-work:develop <todo>`.
 
 If no todo is named, work out which one from the conversation or the resumed thread, say which one you picked, and wait for the user to confirm before doing anything else.

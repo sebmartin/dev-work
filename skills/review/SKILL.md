@@ -17,6 +17,10 @@ You are the orchestrator. You do the parts that touch GitHub and the machine: ch
 - **Agents get only what the workflow gives them.** `args` is exactly what `scripts/pr-snapshot.sh` prints. Never give an agent a path into a workspace or a thread.
 - **Nothing private on the PR.** Section 5 reads everything before it is posted.
 
+## Role
+
+Before anything else, run `<plugin root>/scripts/session-role.sh review ${CLAUDE_SESSION_ID}` (the plugin root is two levels up from this skill's directory). On a non-zero exit, stop and print its message, doing nothing else. A session that already ran `/dev-work:develop` never reviews, because an agent that wrote the code must not judge it.
+
 ## The user's logins
 
 Read `dev-work/review-logins` in the Claude Code configuration directory (`$CLAUDE_CONFIG_DIR`, or `~/.claude`): one GitHub login per line, blank lines and lines starting with `#` ignored. These are the logins the workflow treats as the user's: their PRs get a submitted review and their replies count as the user's.
