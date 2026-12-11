@@ -23,6 +23,7 @@ You are the orchestrator. You do the parts that touch the user, the thread and G
 
 Each todo developed with dev-work has a folder in its thread, `artifacts/dev-work/<YYYYMMDD>-<todo slug>/`, made by `/dev-work:design` and linked from the todo:
 - `design.md`: the design, ending with its `## Decision log`. Only changes to the design itself go in the log.
+- `planned-design.md`: the design as last planned from, a copy of `design.md` written whenever develop launches a plan or re-plan.
 - `implementation-plan.md`: the plan the run built from, copied from the worktree's `.dev-work/implementation-plan.md` when a run ends, however it ends, before the worktree is removed.
 - `implementation-plan-<n>.md`: a plan superseded by a re-plan, `<n>` counting up from 1.
 - `run-result.json`: the last run's returned result, saved verbatim at the end of every invocation that ran the workflow (replacing the previous one, except that a `failed` result with an empty `plan` leaves it as it was; a paused review round's result is always saved), so a later session can re-plan from it.
@@ -43,7 +44,7 @@ One line per invocation, oldest first. The kind is one of start, resume, paused,
 - <date>, <kind>: <what happened, one line>. A paused line gives the question; a re-planned line gives `<k> kept, <r> revised, <w> new, <d> dropped` from `replan_counts`. A review round also gives the link to the review on GitHub and whether it was pushed.
 
 ## Not fixed in this PR
-Found during the work and deliberately left out of the PR. At close, the user picks which become todos.
+Findings the run routed to the backlog and deliberately left out of the PR. At close, the user picks which become todos.
 - [ ] <what it is and why it matters, one line>
 ```
 
@@ -62,18 +63,17 @@ Read the todo, its loop folder's `design.md` and `log.md` (if there is one) from
 | What you find | What to do |
 |---|---|
 | No branch | **Start**: sections 2 to 4 |
-| Branch, no PR, Status is `Paused`, and the design is unchanged | Put the question to the user again (**Answering a pause**) |
-| Branch, no PR, Status is `Paused`, and the design changed | **Re-plan** from `run-result.json` |
-| Branch, no PR, Status is `Running` or `Failed`, with a Run id | **Resume**: find and enter the worktree (section 2), then relaunch the workflow with the same `args` and `resumeFromRunId` set to the Run id; completed agents return their saved results. Then handle what it returns as section 3's list does (`done` publishes, `paused` and `failed` are handled as there). If the relaunch reports nothing to resume (another session ran it), **Re-plan**: from `run-result.json` when it holds that run's result (Status `Failed`), otherwise from the saved plan |
-| Branch, no PR, Status is `Stopped (...)` from an earlier version | **Re-plan** from the saved plan |
-| Open PR whose last review round paused, and the design is unchanged | Put the question to the user again (**Answering a pause**) |
-| Open PR whose last review round paused, and the design changed | Re-run that round (section 5) with the feedback saved in `run-result.json` |
-| Open PR with review feedback since the last round | **Iterate**: section 5 |
-| Open PR, no new feedback | Report the PR's state, remove any dev-work worktree left holding the branch (section 2), and stop |
 | Merged PR | **Close**: section 6, merged |
 | Closed PR, not merged | **Close**: section 6, closed |
+| The design changed since the last plan | **Re-plan**, whatever the PR state (with a PR open, see Re-plan step 5) |
+| Branch, no PR, Status is `Paused` (design unchanged) | Put the question to the user again (**Answering a pause**) |
+| Branch, no PR, Status is `Running` or `Failed`, with a Run id | **Resume**: find and enter the worktree (section 2), then relaunch the workflow with the same `args` and `resumeFromRunId` set to the Run id; completed agents return their saved results. Then handle what it returns as section 3's list does (`done` publishes, `paused` and `failed` are handled as there). If the relaunch reports nothing to resume (another session ran it), **Re-plan**: from `run-result.json` when it holds that run's result (Status `Failed`), otherwise from the saved plan |
+| Branch, no PR, Status is `Stopped (...)` from an earlier version | **Re-plan** from the saved plan |
+| Open PR whose last review round paused (design unchanged) | Put the question to the user again (**Answering a pause**) |
+| Open PR with review feedback since the last round | **Iterate**: section 5 |
+| Open PR, no new feedback | Report the PR's state, remove any dev-work worktree left holding the branch (section 2), and stop |
 
-"The design changed" means the thread's `design.md` differs from the worktree's `.dev-work/design.md`.
+Merged and closed PRs are checked before the design row, because re-planning a finished branch is never wanted. "The design changed" means the thread's `design.md` differs from the loop folder's `planned-design.md`, or from the worktree's `.dev-work/design.md` when the folder has none. When neither exists, the design counts as unchanged.
 
 ## 2. Setup
 
@@ -93,10 +93,10 @@ In the same turn as setup, note the session's start time, then run the `dev-work
 - `pr_template`: the template's text.
 - `base`: the base commit id (all 40 characters).
 
-Right after launching, write `log.md`: Status `Running`, the Branch, the Base and the Run id the launch returned.
+Right after launching, copy the design to the loop folder as `planned-design.md`, then write `log.md`: Status `Running`, the Branch, the Base and the Run id the launch returned.
 
 It returns:
-- `done`, with `pr_title`, `pr_body`, `follow_ups`, `rulings`, `parked`, `deferred`, `declined` and `surfaced`;
+- `done`, with `pr_title`, `pr_body`, `backlog`, `rerouted`, `pr_notes` and `rulings`;
 - `paused`, with the `question` and where the run was (`at`): copy `.dev-work/implementation-plan.md` to the loop folder as `implementation-plan.md` and save the result (section 6), set Status to `Paused: waiting on the user's question: <the question, one line>`, add a `paused` History line giving the question, then go to **Answering a pause**;
 - `failed`, with the stage. Don't relaunch now: the next develop resumes it.
 
@@ -104,11 +104,23 @@ It returns:
 
 1. Read every commit message (`git log <base>..HEAD`) and the returned PR title and body for anything private: names of threads, notes or people, or anything that leans on the thread to make sense. Fix the PR text yourself if needed. If a commit message carries something private, stop and report it; don't rewrite history.
 2. Push the branch and open the PR into the target branch with `gh`, using the title and body.
-3. **Back to the thread:** in `log.md`, the PR link, and under Not fixed in this PR every item from the workflow's `follow_ups`, `deferred`, `parked`, `declined` and `surfaced`, one plain line each, with the reason it was left out where there is one. Don't filter them.
+3. **Back to the thread:** in `log.md`, the PR link, and under Not fixed in this PR the workflow's `backlog` items only, one plain line each, with the reason it was left out where there is one.
 
 ## Answering a pause
 
-A paused run has a `question`. Put it to the user plainly: what's at stake (`why`, `if_guessed`), the options and the recommendation. Then end the turn. The user answers in one reply in this session.
+A paused run has a `question`. Every pause develop reports (a build pause, a held finding, a paused review round), and every time this section puts the question again, the response opens with exactly this line:
+
+`⏸ **Paused: develop needs your answer before it can continue.**`
+
+then a blank line, then the situation in two or three plain sentences (for a held finding, both sides' arguments in a sentence each, from the result's `held`), then a blank line, then:
+
+```
+**What I need from you:** <the question, one line>
+- <option>: <what it means, one line>
+Recommended: <option>, because <one line>.
+```
+
+with one `- <option>: <what it means, one line>` per option. Nothing comes before the opening line, and after the block only the report's fixed lines (section 6, step 4) follow. No process narration, no restated design, no run history. Then end the turn. The user answers in one reply in this session.
 
 Record the answer in `design.md`'s `## Decision log` as `- <date>, the user's decision: <the question, one line>: <the answer>`. If the question was scope creep and the answer is "later", record it the same way and also add it to log.md's Not fixed in this PR as a follow-up.
 
@@ -119,20 +131,29 @@ Then, without waiting for a command, **Re-plan** (or re-run the paused review ro
 Re-planning builds on the same branch what the updated design still needs, keeping what is already built.
 
 1. Enter the branch's dev-work worktree as it is (section 2): a paused run keeps it, so don't recreate it. Only if it is missing, recreate it from the existing branch with `git worktree add <path> <branch>` (no `-b`; section 2's `-b <branch> <base>` form fails on an existing branch), hide it as section 2 says, and enter it. Deal with uncommitted changes as section 2 says.
-2. Read the plan to re-plan from before anything else touches `.dev-work/`: the worktree's `.dev-work/implementation-plan.md`, or else the loop folder's `implementation-plan.md`. Then copy the design to `.dev-work/design.md`, stage the inputs again, and in the loop folder rename `implementation-plan.md` to `implementation-plan-<n>.md`, `<n>` counting up from 1.
-3. Launch `dev-work:execute` with `{ design, inputs, pr_template, base: <the commit on the log's Base line>, replan: { source, plan, tasks, rulings, deferred, parked, declined, surfaced, decision, head } }`. Fill `plan`, `tasks`, `rulings`, `deferred`, `parked`, `declined` and `surfaced` from `run-result.json`, with `source` its status. Set `decision` to all the decision-log entries added since the design was last planned from (the earlier run's own entry as well as the new one, when a re-plan failed or paused again), and `head` to `git rev-parse HEAD`. From the saved plan alone, or when `run-result.json` has an empty `plan`, use `source: 'saved-plan'`, the plan read in step 2, and the lists empty.
+2. Read the plan to re-plan from before anything else touches `.dev-work/`: the worktree's `.dev-work/implementation-plan.md`, or else the loop folder's `implementation-plan.md`. Then copy the design to `.dev-work/design.md` and to the loop folder as `planned-design.md`, stage the inputs again, and in the loop folder rename `implementation-plan.md` to `implementation-plan-<n>.md`, `<n>` counting up from 1.
+3. Launch `dev-work:execute` with `{ design, inputs, pr_template, base: <the commit on the log's Base line>, replan: { source, plan, tasks, rulings, backlog, open_findings, decision, head } }`. Fill `plan`, `tasks`, `rulings`, `backlog` and `open_findings` from `run-result.json`, with `source` its status. Set `decision` to all the decision-log entries added since the design was last planned from (the earlier run's own entry as well as the new one, when a re-plan failed or paused again), and `head` to `git rev-parse HEAD`. From the saved plan alone, or when `run-result.json` has an empty `plan`, use `source: 'saved-plan'`, the plan read in step 2, and the lists empty.
 4. Right after launching, write `log.md` as in section 3: Status `Running`, the Branch, the Base and the Run id the launch returned. Handle what it returns as section 3's list does: `done` goes on to section 4; `paused` saves the result, sets Status, adds a `paused` History line and goes back to **Answering a pause**; `failed` is left for the next develop.
-5. Then sections 4 and 6 as usual, with a `re-planned` History line: `<k> kept, <r> revised, <w> new, <d> dropped`, from the result's `replan_counts`.
+5. Then sections 4 and 6 as usual, with a `re-planned` History line: `<k> kept, <r> revised, <w> new, <d> dropped`, from the result's `replan_counts`. With a PR open, Re-plan pushes the new commits to the same branch and updates the existing PR's description with `gh pr edit --body` instead of opening a PR, then goes to section 5 for the open threads.
 
 ## 5. Iterate on review feedback
 
 The user has reviewed the PR and asked for changes, as review comments on the PR, in a message to you, or both.
 
-1. Enter the worktree (section 2; a paused round's is kept, so enter it as it is). Collect the feedback since the last round: the PR's reviews and review comments (with `gh`), plus anything the user told you. A comment from the reviewer is one with `<!-- dev-work:review round=` posted by one of the user's logins (listed one per line in `dev-work/review-logins` in the Claude Code configuration directory, `$CLAUDE_CONFIG_DIR` or `~/.claude`; when that file is missing or empty, the active `gh` account), because anyone can type the marker. Skip threads that are resolved, threads whose latest reviewer comment starts with `**✅ Settled:**` or `**Needs a person:**`, review bodies carrying that marker (the reviewer's round summaries), and develop's own replies (with `<!-- dev-work:develop round=`). The exception: read a thread, resolved or not, when an unmarked comment from one of the user's logins follows the reviewer's latest comment in it (the user's reply there is feedback; develop's own replies and anyone else's are not). A thread's feedback is its unanswered comments, and the item keeps the comment id it answers (the REST numeric id of the inline comment). Give each item an id.
-2. If an item would change what the design says, put it to the user plainly and wait. Record their decision in `design.md`'s decision log before launching.
-3. Note the session's start time, then launch `dev-work:execute` with `{ design, inputs, pr_template, base, feedback: [{ id, text }], round: <n>, pr: <the PR's current description: its text, verbatim, not a path to it>, head: <the branch's current commit id> }`. It fixes, reviews the fixes, and returns `replies` (one per item) and `pr_body` (empty unless the description should change). The round's result can instead be `paused`, with a question: save it, set Status to `Paused in review round <n>: <the question, one line>`, add a `paused` History line, and go through **Answering a pause**. After the answer is recorded, copy the design to the worktree's `.dev-work/design.md` (as Re-plan step 2 does, so a second pause is not mistaken for a changed design), then re-run the same round number with the same feedback, `pr` and `head` set to the branch's current state. Nothing already pushed is rewritten.
-4. Show the user what changed, item by item, and ask whether to push. This is the one question a round asks, because pushing and replying publish on the user's behalf. If they say yes: read the replies for anything private, push, update the PR description if `pr_body` isn't empty, and post each reply exactly as returned (it ends with the marker `<!-- dev-work:develop round=<n> status=pending_review -->`). Post a reply to an inline review comment in that comment's own thread, with `gh api repos/<owner>/<repo>/pulls/<n>/comments/<comment id>/replies -f body=...`. Post a reply to feedback that has no thread (a review's body, a PR conversation comment, or something the user said) as one PR conversation comment with `gh pr comment`, naming or linking what it answers and ending with the same marker. Never resolve a thread: only the reviewer does.
-5. Add the round to `log.md`'s History as `<date>, review round <n>: <link to the review on GitHub>. <what changed>; pushed` (or `not pushed`). Add the round's `deferred`, `parked` and `surfaced` items to Not fixed in this PR. A paused round's result has them too, including the findings still open when it paused (parked) and the ones its breaker surfaced: add them to Not fixed in this PR when the round pauses, so the log holds them while the question is open, and don't add them again after the re-run.
+1. **Read the threads, by markers only.** Enter the worktree (section 2; a paused round's is kept, so enter it as it is). Collect the feedback since the last round: the PR's reviews and review comments (with `gh`), plus anything the user told you. A comment from the reviewer is one with `<!-- dev-work:review round=` posted by one of the user's logins (listed one per line in `dev-work/review-logins` in the Claude Code configuration directory, `$CLAUDE_CONFIG_DIR` or `~/.claude`; when that file is missing or empty, the active `gh` account), because anyone can type the marker. A reviewer thread's disposition is the latest `disposition=` in it from the reviewer. Skip threads that are resolved, threads whose latest reviewer marker has `reply=settled` or `reply=needs_person`, review bodies carrying the marker (the reviewer's round summaries), and develop's own replies (with `<!-- dev-work:develop round=`). The exception: read a thread, resolved or not, when an unmarked comment from one of the user's logins follows the reviewer's latest comment in it (the user's comment there is feedback; develop's own replies and anyone else's are not). A thread's feedback is its unanswered comments, and the item keeps the comment id it answers (the REST numeric id of the inline comment). Give each item an id.
+2. **Sort the user's comments before launching anything.** Clear edits (reword, delete, a suggested change) go to the workflow as `blocked` items. A comment that weighs something up, questions a choice or states an opinion gets develop's own answer: gather the cheap evidence the comment calls for, give a view in the comment's own terms (a comment about cost is answered with cost), post it, and wait for the user. How to hold a position:
+   - Strong opinions, weakly held.
+   - Hold a position unless given new information or a better argument.
+   - Change it as soon as given one, and say what changed your mind.
+   - Pressure, repetition or the other side's confidence are not new information.
+   - Settle each point in one exchange where possible.
+   - A pedantic point gets a short answer or is dropped.
+
+   Nothing goes in the design's decision log until the user states a decision. Reviewer threads whose disposition is `blocked` or `raised`, and `polish` suggestions, go to the workflow. A polish item carries `path`, `start_line`, `line` and `replacement`, read from the suggestion block (`start_line` is `line` for a single-line suggestion). A declined suggestion is settled.
+3. If an item would change what the design says, put it to the user plainly and wait. Record their decision in `design.md`'s decision log before launching.
+4. Note the session's start time, then launch `dev-work:execute` with `{ design, inputs, pr_template, base, feedback: [{ id, disposition, text, path?, start_line?, line?, replacement? }], round: <n>, pr: <the PR's current description: its text, verbatim, not a path to it>, head: <the branch's current commit id> }`. It fixes, reviews the fixes, and returns `replies` (one per item), `pr_status` and `pr_body` (empty unless the description should change). The round's result can instead be `paused`, with a question: save it, set Status to `Paused in review round <n>: <the question, one line>`, add a `paused` History line, and go through **Answering a pause**. After the answer is recorded, copy the design to the worktree's `.dev-work/design.md` and the loop folder's `planned-design.md` (as Re-plan step 2 does, so a second pause is not mistaken for a changed design), then re-run the same round number with the same feedback, `pr` and `head` set to the branch's current state. Nothing already pushed is rewritten.
+5. Show the user what changed, item by item, and ask whether to push, because pushing and replying publish on the user's behalf. If they say yes: read the replies for anything private, push, update the PR description if `pr_body` isn't empty, and post each reply exactly as returned (it ends with the marker `<!-- dev-work:develop round=<n> status=<status> answer=<answer> -->`). Post a reply to an inline review comment in that comment's own thread, with `gh api repos/<owner>/<repo>/pulls/<n>/comments/<comment id>/replies -f body=...`. Post a reply to feedback that has no thread (a review's body, a PR conversation comment, or something the user said) as one PR conversation comment with `gh pr comment`, naming or linking what it answers and ending with the same marker. Never resolve a thread: only the reviewer does. When `pr_status` is `ready_to_merge`, the round needs no new review: say so in the report.
+6. Add the round to `log.md`'s History as `<date>, review round <n>: <link to the review on GitHub>. <what changed>; pushed` (or `not pushed`). Add the round's `backlog` items to Not fixed in this PR. A paused round's result has them too, including the findings still open when it paused: add them when the round pauses, so the log holds them while the question is open, and don't add them again after the re-run.
 
 ## 6. At the end of every invocation
 
@@ -142,4 +163,4 @@ Every other invocation:
 1. **Copy the plan, save the result and update `log.md`:** if this invocation ran the workflow, copy `.dev-work/implementation-plan.md` to the folder as `implementation-plan.md` and save the result the workflow returned, verbatim, as `run-result.json` (replacing the previous one, unless the result is `failed` with an empty `plan` because the run failed before planning: then keep the earlier file, which still holds the last plan and task outcomes); then the log's Status line, the Run line (none once the run has finished), and a History line for this invocation.
 2. **Leave the worktree** with `ExitWorktree` and `keep`, so the session returns to where it started.
 3. **Remove the worktree** once a PR is open (after publishing or a review round), as in section 2: nothing uncommitted, then `git worktree remove --force <path>` from where the session started, which also removes the run's ignored files in `.dev-work/`. Keep the branch. The worktree exists only while develop is working; left in place, it would stop the user checking the branch out anywhere else. **A paused run keeps its worktree, a paused review round included, and this takes precedence over removing it once a PR is open**: the state table needs its `.dev-work/design.md` to tell whether the design changed. Keep it after a failure too, for the resume or re-plan.
-4. **Report** to the user: print the result's `report` as Markdown, as it is, and never in a code block (a code block shows no links, and single newlines can run together). The only change you make to it: in the first line, turn the commit range `<from>..<to>` into a link, to `https://github.com/<owner>/<repo>/pull/<n>/files/<from>..<to>` when there is a PR, or to `https://github.com/<owner>/<repo>/compare/<from>..<to>` for a build before the PR exists. Link it only when `<to>` has been pushed; a review round that wasn't pushed, and a paused or failed run, have commits only on this machine, so leave their range as plain text. Then add the list item `- PR: [<title or number>](<link>)` (with ` (draft)` when the PR is a draft) when there is a PR, then `- Cost: <the duration the session measured>`. For a paused run, then put the question as **Answering a pause** says. Anything else that needs the user (saved uncommitted patches, a failed baseline) follows as before.
+4. **Report** to the user. For a paused run, the response opens with the pause, as **Answering a pause** sets it out, and only the fixed lines below follow it. Print the result's `report` as Markdown, as it is, and never in a code block (a code block shows no links, and single newlines can run together). The only change you make to it: in the first line, turn the commit range `<from>..<to>` into a link, to `https://github.com/<owner>/<repo>/pull/<n>/files/<from>..<to>` when there is a PR, or to `https://github.com/<owner>/<repo>/compare/<from>..<to>` for a build before the PR exists. Link it only when `<to>` has been pushed; a review round that wasn't pushed, and a paused or failed run, have commits only on this machine, so leave their range as plain text. Then add the list item `- PR: [<title or number>](<link>)` (with ` (draft)` when the PR is a draft) when there is a PR, then `- Cost: <the duration the session measured>`. Anything else that needs the user (saved uncommitted patches, a failed baseline) follows as before.
