@@ -9,12 +9,12 @@ export const SCRIPT = readFileSync(new URL('../workflows/review-wf.js', import.m
 // What each agent returns, by label, unless a test overrides it. Later tasks add to these.
 export const empty = { findings: [], polish: [], refuted: [], covered: [], human_replies: [], note: '' }
 export const defaults = {
-  scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['correctness', 'quality'], full_pass: false, reason: '' }),
+  scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['correctness', 'quality'] }),
   lens: () => ({ findings: [] }),
   consolidator: () => empty,
   codex: () => ({ exit_code: 0, output: JSON.stringify({ findings: [] }), stderr: '' }),
   verifier: () => ({ threads: [], findings: [] }),
-  'fix-review': () => ({ findings: [] }),
+  tracer: () => ({ findings: [], does_more: false, reason: '', account: 'traced nothing' }),
 }
 const kind = label => (label.startsWith('lens-') ? 'lens' : label)
 

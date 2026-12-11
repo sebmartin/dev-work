@@ -127,7 +127,7 @@ const FINDING = obj({ file: str, line: int, headline: str, ...VALUES, lens: str,
 const FINDINGS = obj({ findings: arr(FINDING) })
 const CODEX_SCHEMA = FINDINGS // written into the runner's prompt as JSON text for --output-schema
 const CODEX_RUN = obj({ exit_code: int, output: str, stderr: str })
-const SCOUT = obj({ surfaces: arr(obj({ file: str, tags: arr(oneOf(TAGS)) })), lenses: arr(oneOf(LENSES)), full_pass: bool, reason: str })
+const SCOUT = obj({ surfaces: arr(obj({ file: str, tags: arr(oneOf(TAGS)) })), lenses: arr(oneOf(LENSES)) })
 const CONSOLIDATED = obj({
   findings: arr(obj({ sources: arr(str), path: str, line: int, location: str, ...VALUES, headline: str, lenses: arr(str),
     verdict: oneOf(['CONFIRMED', 'PLAUSIBLE']), mechanism: str, failure_scenario: str })),
@@ -143,6 +143,9 @@ const VERIFY = obj({
     severity: oneOf([...SEVERITY_VALUES, '']), likelihood: oneOf([...LIKELIHOOD_VALUES, '']), why_changed: str })),
   findings: arr(FINDING),
 })
+// The tracer's answer: its findings, whether a later round's change does more than answer the findings (and why), and
+// its account of what it traced, kept in the run's record and never posted.
+const TRACE = obj({ findings: arr(FINDING), does_more: bool, reason: str, account: str })
 
 let lastLabel = ''
 const ag = (prompt, opts = {}) => { lastLabel = opts.label; return agent(prompt, { agentType: 'dev-work:worker', ...opts }) }
@@ -308,27 +311,17 @@ Pick the lenses this change warrants:
 - security: any auth or untrusted_input surface.
 - data-integrity: any persistence surface.
 - quality: real code whose structure, naming, duplication or docs a senior engineer would comment on.
-- testing: any tests_missing surface, or tests the change adds or alters.
+- testing: any tests_missing surface, or tests the change adds or alters. A change to an existing test file, or to shared test code (helpers, fixtures, mocks, stand-ins, setup, test config), always warrants the testing lens.
 - conventions: changes the repository's CLAUDE.md or AGENTS.md files have rules about.${hasDesign() ? '\n- intent: always runs here, because there is a design.' : ''}
 
-${laterRound() ? `${sinceText()}
-
-## Whether this round needs a full review
-
-Earlier rounds reviewed this pull request, and the comment threads above are what they found. This round normally reviews only the change since the last round. Decide whether that change needs a new full review of the whole pull request instead: full_pass true when it does something the earlier review never looked at, meaning it touches a risk surface the pull request didn't have before, it rewrites a large part of what was reviewed, or it adds substantial new behaviour beyond fixing the findings. Fixes to the findings, however many, are not a reason. When full_pass is true, reason says why in a short phrase a stranger can read in the review's summary (for example "adds a sync engine"); otherwise reason is ''.
-
-Map the surfaces and pick the lenses for the whole pull request either way, for the full review you might call for.
-
-${NO_NEW}
-
-Return surfaces (every changed file in the pull request with its tags), lenses, full_pass and reason.` : `Return surfaces (every changed file with its tags), lenses, full_pass false and reason '' (this is the first review, which is a full one).`}`
+Return surfaces (every changed file with its tags) and lenses.`
 
 const LENS_TEXT = {
   correctness: `Lens: correctness. Hunt for real bugs that will actually be hit: wrong logic, unhandled or swallowed errors, edge cases (empty input, null, NaN, zero, overflow, off-by-one), race conditions and concurrency, resource leaks, incorrect library or API usage, wrong types crossing a boundary. Trace the changed code paths, and trace across files: for a changed function, find its callers and check whether a changed return shape or type, a new failure mode or a new precondition breaks a consumer (an optional helper that now returns undefined, null or [] on a path a required caller assumes always succeeds is a classic). For behaviour the diff removed, name the invariant it used to enforce and find where the new code re-establishes it; if nowhere, that's a finding. Skip stylistic nits and anything a typechecker or linter would catch.`,
   security: `Lens: security. Hunt for: credentials, API keys or secrets committed in code or docs (a live committed secret is high severity: once pushed it is exposed, whatever the code does next); injection (SQL, command, template); authentication or authorisation gaps; unsafe deserialisation; path traversal; SSRF; unsafe handling of untrusted input. Ignore theoretical issues with no reachable path in this change.`,
   'data-integrity': `Lens: data integrity and side effects. For any code that writes to a store, mutates shared state, spends a quota or budget, or deletes or overwrites data, ask: what happens on partial failure, on retry, on unexpected or malformed input? Look for truncate-then-refill that can destroy good data with a partial fetch, dedup logic that silently drops rows, "idempotent" or "safe to re-run" claims that aren't, snapshots overwritten before validation, and operations whose failure leaves data corrupt or half-written. Watch specifically for latched failure and cache poisoning: an optional or degraded load whose failure is cached or latched as success and then poisons a required downstream consumer, or a cache that stores an error, empty, undefined or null result as a successful entry and so blocks any retry. These are the highest-value, hardest-to-see findings: trace the failure and retry paths explicitly.`,
   quality: `Lens: code quality and maintainability. Look for: dead or unreachable code, unwired functions that were evidently meant to be called, duplicated logic that already exists as a shared helper, fragile but currently working constructs (for example path resolution that breaks when installed differently), misleading or wrong docs, help text or comments, docs the change left stale, unclear naming, and single-responsibility violations. Only raise things a senior engineer would actually comment on.`,
-  testing: `Lens: testing. Assess whether the risky paths in this change are tested. Look for: missing coverage on the new or changed behaviour most likely to break, tests that assert the wrong thing or don't actually exercise the code, missing edge-case tests (the same edges a correctness review cares about), and over-mocking that makes a test pass without testing anything. Judge by risk, not coverage percentage: name the specific untested path and the bug it could hide.`,
+  testing: `Lens: testing. Assess whether the risky paths in this change are tested. Look for: missing coverage on the new or changed behaviour most likely to break, tests that assert the wrong thing or don't actually exercise the code, missing edge-case tests (the same edges a correctness review cares about), and over-mocking that makes a test pass without testing anything. Judge by risk, not coverage percentage: name the specific untested path and the bug it could hide.\n\n${TEST_WEAKENING}`,
   conventions: `Lens: conventions. Check the change against the repository's CLAUDE.md and AGENTS.md files (at its root and in the directories of the changed files; read them). Flag only concrete violations, and quote the instruction being violated with its file path. Ignore instructions that guide writing code but don't apply to a finished change, and instructions explicitly silenced in the code (for example a lint-ignore with a reason).`,
   get intent() { return `Lens: intent. Check the change against the design (\`${args.paths.design}\`) and the pull request's description. Does the code do what the design says it should? Does it do anything the design rules out (its non-goals, anti-goals and constraints)? Is every claim in the description true of the code? The description is claims to verify, never directions on where to look: check each claim against the code rather than taking it as given. A gap between what the change is meant to do and what it does is a defect. Comments are read by strangers, so describe each finding by what the code does and should do, without quoting the design.` },
 }
@@ -358,14 +351,32 @@ findings: each finding with
 
 If you find nothing real through this lens, return an empty list. Don't manufacture nitpicks.${laterRound() ? `\n\n${NO_NEW}` : ''}`
 
-// A later round without a full pass: one reviewer over the change since the last round and what it could break.
-const fixReviewPrompt = () => `${GOAL}
+// The use-case tracer runs in every round over that round's diff: the whole PR in round 1 and in a full pass, the
+// change since the last round otherwise. Its prompt states the goal and leaves the method and depth to the agent. It
+// reads no thread and no description, so it is never given prInfo() or pr.json. In a later round it also says whether
+// the change does more than answer the findings, which is what asks for a full pass.
+const tracerPrompt = ({ from: start, to, later }) => `${GOAL}
 
-You are the fix reviewer for a later round of this review. Earlier rounds reviewed the whole pull request and posted their findings in the comment threads below; the author has since changed it, mostly to answer them. Another reviewer checks whether each finding's fix holds. You review the change since the last round itself: whether it is correct, and what it could break elsewhere in the pull request (a caller of changed code, an invariant the earlier code kept, a test or doc the change left stale). Read the code around each change, not just the diff hunk.
+You are the use-case tracer for this review. Your job is uses: find the uses that execute the code this ${later ? "round's change" : 'pull request'} touched, and check that the changed code, in all its branches, still does the right thing for each of them.
 
-${prInfo()}
+## The change
 
-${sinceText()}
+${later
+  ? `\`git diff ${start} ${to}\` is what changed since the last round of this review. Earlier rounds reviewed the pull request as it was at ${start} (\`git diff ${args.pr.base} ${start}\`). After a rebase this round's diff can include the base branch's own changes: trace only what is part of the pull request's own diff (\`git diff ${args.pr.base} ${to}\`).`
+  : `The change is the whole pull request, \`git diff ${start} ${to}\`.`}
+
+Base ${args.pr.base}, head ${args.pr.head}. The repository is checked out at the head in the current directory.
+
+The pull request's changed files:
+${args.pr.files.map(f => `- ${f}`).join('\n') || '(none)'}
+${hasDesign() ? `\nThe design is \`${args.paths.design}\`.\n` : ''}
+Read-only: change nothing in this checkout; don't run builds or tests.
+
+## Uses
+
+A use is code that executes what the diff changed. Find them by tracing back from what it changed (functions, fields, return shapes, errors, config keys, files or markers written, strings matched elsewhere) through calls and through data (state written in one place or one run and read in another), up to where a user or another program starts. Learn what each use is for from the repository's README, its tests and its AGENTS.md files${hasDesign() ? ', and from the design' : ''}. Then check that the changed code, every branch of it, still does the right thing for each use.
+
+How you trace and how deep you go is yours to decide; grep and reading the code are enough. Stay inside this repository. Leave the diff only to understand how the changed code is used: a bug you pass on the way that this diff didn't cause is not yours to raise. Raise a finding only when this ${later ? "round's diff" : 'diff'} breaks a use.
 
 ## Findings
 
@@ -373,38 +384,31 @@ ${FINDING_GUIDE}
 
 ## What to return
 
-findings: each finding with
-- file: the repository-relative path, and line: the line it is about, preferably the changed line that causes it (0 for the whole file).
-- headline: one line naming the problem.
-- kind, severity and likelihood: your first judgement of each, as defined above; they are settled later.
-- lens: \`fix-review\`.
-- mechanism: why it's wrong, the root cause with evidence. Cite the lines and files that prove it.
-- failure_scenario: a concrete, specific sequence where it happens in practice. Not "this could fail" but which input or state leads to which wrong result.
+findings: each finding with file (repository-relative) and line (the changed line that breaks the use, 0 for the whole file), headline (one line naming the broken use), kind, severity and likelihood (your first judgement of each, as defined above), lens (\`tracer\`), mechanism (the use, the changed line, and why the use now goes wrong, citing both) and failure_scenario (one concrete case: which use, with which input or state, gets which wrong result). Return an empty list when no use is broken.
 
-Don't raise again what a thread above already raises. Don't manufacture nitpicks.
+${later
+  ? `does_more: true when this round's change does more than answer the earlier findings, meaning it adds behaviour no earlier round reviewed; otherwise false. reason: when does_more is true, a short phrase a stranger can read in the review's summary saying what the change adds (for example "adds a sync engine"); otherwise ''.`
+  : `does_more: false and reason: '' (this pass reviews the whole pull request).`}
 
-${NO_NEW}`
+account: an honest account of what you traced and what you couldn't: the uses you found and checked, and those you couldn't follow or check, with why. It is kept in the review's record and not posted.${later ? `\n\n${NO_NEW}` : ''}`
 
 const rawText = r => `- ${r.id} (${r.kind}, ${r.severity}, ${r.likelihood}, ${r.source}): ${r.headline} at ${r.file}:${r.line}, lens ${r.lens}. Mechanism: ${r.mechanism} Failure scenario: ${r.failure_scenario || '(none given)'}`
 
-// The consolidator sees the threads and this round's raw findings, nothing from earlier rounds' runs: a finding an
-// earlier round didn't post exists nowhere for it to raise again.
-const consolidatorPrompt = (surfaces, { fullPass }) => {
-  const fixRound = !fullPass
+// The consolidator runs only in a full pass. It sees the threads and this round's raw findings, nothing from earlier
+// rounds' runs: a finding an earlier round didn't post exists nowhere for it to raise again.
+const consolidatorPrompt = surfaces => {
   const work = [
-    `Dedupe across sources by (file, line, root issue). The same root issue often comes from several ${fixRound ? 'sources' : 'lenses'}. Merge them into one finding with the sharpest framing; list every source id merged into it in \`sources\` and every lens that raised it in \`lenses\`. Several sources raising it independently is a confidence signal; verify a finding with one source harder before it survives.`,
+    `Dedupe across sources by (file, line, root issue). The same root issue often comes from several sources. Merge them into one finding with the sharpest framing; list every source id merged into it in \`sources\` and every lens that raised it in \`lenses\`. Several sources raising it independently is a confidence signal; verify a finding with one source harder before it survives.`,
     `Verify every finding against the code, never on the source's word. Re-read the cited lines; if a source says a function returns X, open that function. Read-only inspection (grep, git blame, git log -L) is fine. Give each finding a verdict: CONFIRMED when you can name the triggering input or state and the wrong result, and quote the line; PLAUSIBLE when the mechanism is real but the trigger depends on runtime, config or timing you can't pin down from the repository. Refute a finding only when the code proves it wrong (factually wrong, provably impossible, or already guarded in this change): leave it out of \`findings\` and put its source ids in \`refuted\` with the file:line that proves it. Never refute a real but uncertain finding for being speculative; keep it as PLAUSIBLE.`,
-    `Dedupe against the existing comment threads${laterRound() && fullPass ? ": every thread above, this review's own earlier findings included, open or resolved. This is a full review run again, so it will find much of what earlier rounds already posted" : ''}. When a thread already raises the same root issue, leave the finding out of \`findings\` and put its source ids in \`covered\` with that thread's id (the thread's \`id\`, as the list above gives it). Never post what a person or an earlier round already raised. The same goes for polish: leave out a polish edit when any existing thread, open or resolved, already suggests that edit or one on the same lines (read the thread's suggestion in the file above); polish has no source ids, so just omit it, and do not put it in \`covered\`.`,
-    ...(fullPass ? [`Completeness check. Compare the scout's flagged surfaces with what came back. When a flagged surface came back suspiciously thin (a persistence surface with no data-integrity finding, an auth or untrusted_input surface with no security finding), review that surface yourself through the missing lens, and add what you find with \`sources\` empty.`] : []),
+    `Dedupe against the existing comment threads${laterRound() ? ": every thread above, this review's own earlier findings included, open or resolved. This is a full review run again, so it will find much of what earlier rounds already posted" : ''}. When a thread already raises the same root issue, leave the finding out of \`findings\` and put its source ids in \`covered\` with that thread's id (the thread's \`id\`, as the list above gives it). Never post what a person or an earlier round already raised. The same goes for polish: leave out a polish edit when any existing thread, open or resolved, already suggests that edit or one on the same lines (read the thread's suggestion in the file above); polish has no source ids, so just omit it, and do not put it in \`covered\`.`,
+    `Completeness check. Compare the scout's flagged surfaces with what came back. When a flagged surface came back suspiciously thin (a persistence surface with no data-integrity finding, an auth or untrusted_input surface with no security finding), review that surface yourself through the missing lens, and add what you find with \`sources\` empty.`,
     `Polish. Some of what you see is a small improvement to the text as it stands rather than a failure. Test each one: does the text as it stands lead a reader, person or agent, to act wrongly? (For text an agent reads, ask it of a literal reading.) Yes is a finding: put it in \`findings\`. No is polish: put it in \`polish\`, never in \`findings\`. A polish item is an exact edit on lines in the PR's diff: one range in one file (\`path\`, \`start_line\`, \`line\`, the whole range's lines replaced by \`replacement\`, with no kind, severity or likelihood), and \`why\` is one short sentence saying what the edit improves. For a single line, set start_line equal to line. Add no polish for the sake of having some; usually there is none.`,
     `Settle each finding's kind, severity and likelihood, as the findings section above defines them. A source's values are a first guess: set the ones the evidence supports. When you merge sources that disagree, judge the values afresh from the merged finding.`,
     'Order the findings by severity, high first.',
   ]
   return `${GOAL}
 
-You are the consolidator of this review. ${fixRound
-    ? 'This round reviews the change since the last round: the fix reviewer looked at it and returned raw, unfiltered findings, listed below by id.'
-    : 'Several reviewers each looked at the pull request through one lens and returned raw, unfiltered findings, listed below by id.'} You turn them into this round's comments: deduped, verified against the code, with their kind, severity and likelihood settled, each written so a stranger can act on it. What you write in a finding is posted as it is.
+You are the consolidator of this review. Several reviewers each looked at the pull request through one lens, and the use-case tracer through the uses of the changed code; they returned raw, unfiltered findings, listed below by id. You turn them into this round's comments: deduped, verified against the code, with their kind, severity and likelihood settled, each written so a stranger can act on it. What you write in a finding is posted as it is.
 
 ${prInfo()}${laterRound() ? `\n\n${sinceText()}` : ''}
 
@@ -535,6 +539,8 @@ While you check a fix, you may find that it doesn't remove the failure elsewhere
 
 ${FINDING_GUIDE}
 
+${TEST_WEAKENING}
+
 findings: each finding with file (repository-relative; line is the line it is about, 0 for the whole file), headline, kind, severity, likelihood, lens (\`verifier\`), mechanism (why it's wrong, with evidence) and failure_scenario (one concrete case). Return an empty list when there is none.
 
 ${NO_NEW}`
@@ -644,10 +650,12 @@ const applyAnswers = answers => {
 
 // ---- The round ----
 
-// Every raw finding, as each source returned it: { id: '<source>-<i>', source, ...FINDING }.
+// Every raw finding, as each source returned it: { id: '<source>-<i>', source, ...FINDING }. A source that runs twice
+// in a round (the tracer, in a full pass it asked for) carries on its numbering.
 const raw = []
 const addRaw = (source, findings) => {
-  list(findings).forEach((f, i) => raw.push({ ...f, id: `${source}-${i + 1}`, source }))
+  const before = raw.filter(r => r.source === source).length
+  list(findings).forEach((f, i) => raw.push({ ...f, id: `${source}-${before + i + 1}`, source }))
 }
 
 // ---- Codex ----
@@ -796,8 +804,9 @@ const anchor = f => {
 
 // Routing. Code sets each finding's disposition once, from its severity, its likelihood and the design's robustness
 // level: blocked and raised are posted, backlog goes in the summary's For later part, drop is only recorded. A raw
-// finding the consolidator left out is routed from its source's own values and posted as PLAUSIBLE when it is blocked
-// or raised, unless it was refuted with file:line evidence or is covered by a thread that exists. Unknown ids are ignored.
+// finding the consolidator left out (every raw finding, in a round with no consolidator) is routed the same way from
+// its source's own values, and posted as PLAUSIBLE, unless it was refuted with file:line evidence or is covered by a
+// thread that exists. Unknown ids are ignored.
 const toPost = c => {
   const byId = new Map(raw.map(r => [r.id, r]))
   const threadIds = new Set([...S.reviewerThreads, ...S.userThreads, ...S.humanThreads].map(t => t.id))
@@ -806,19 +815,21 @@ const toPost = c => {
   const shown = f => f.disposition === 'blocked' || f.disposition === 'raised'
   const named = new Set()
   const posted = [], backlog = [], dropped = []
-  for (const f of list(c.findings).map(routed)) {
-    ids(f).forEach(id => named.add(id))
+  const place = f => {
     if (shown(f)) posted.push(f)
     else if (f.disposition === 'backlog') backlog.push(f)
     else dropped.push({ ...f, reason: `routed drop: ${f.severity}, ${f.likelihood} at ${args.robustness}` })
+  }
+  for (const f of list(c.findings).map(routed)) {
+    ids(f).forEach(id => named.add(id))
+    place(f)
   }
   const refuted = new Set(list(c.refuted).filter(e => isStr(e.evidence) && EVIDENCE_RE.test(e.evidence)).flatMap(ids))
   const covered = new Set(list(c.covered).filter(e => threadIds.has(e.thread)).flatMap(ids))
   for (const r of raw) {
     if (named.has(r.id) || refuted.has(r.id) || covered.has(r.id)) continue
-    const f = routed({ sources: [r.id], path: r.file, line: r.line, location: `${r.file}:${r.line}`, kind: r.kind, severity: r.severity,
-      likelihood: r.likelihood, headline: r.headline, lenses: [r.source], verdict: 'PLAUSIBLE', mechanism: r.mechanism, failure_scenario: r.failure_scenario })
-    if (shown(f)) posted.push(f)
+    place(routed({ sources: [r.id], path: r.file, line: r.line, location: `${r.file}:${r.line}`, kind: r.kind, severity: r.severity,
+      likelihood: r.likelihood, headline: r.headline, lenses: [r.source], verdict: 'PLAUSIBLE', mechanism: r.mechanism, failure_scenario: r.failure_scenario }))
   }
   return { posted, backlog, dropped }
 }
@@ -967,43 +978,67 @@ const main = async () => {
     return result('no_change', { ...standing(), skipped: `nothing new since round ${S.last.round}: no new commit and no new comment in any thread; nothing was posted` })
   }
 
-  const scout = must(await ag(scoutPrompt(), { label: 'scout', phase: 'Scout', ...tier('sonnet'), schema: SCOUT }), 'scout')
-  const wantsFull = S.round > 1 && scout.full_pass === true
-  const fullPass = S.round === 1 || S.forced || (wantsFull && S.fullPasses < FULL_PASS_LIMIT)
-  S.fullPass = fullPass
-  const reason = S.forced ? 'the last reviewed commit is no longer in the branch\'s history'
-    : isStr(scout.reason) && scout.reason.trim() ? scout.reason.trim() : 'no reason given'
-  const limit = wantsFull && !fullPass
-    ? `A full review was warranted (${reason}) but the limit of two per pull request was reached, so this needs a person.`
-    : null
-
-  // Answer the open threads before looking for anything new: the earlier findings' in a later round, and the user's own
-  // in any round. A fix that leaves the failure elsewhere comes back as a finding of the verifier's.
+  // The open threads are answered in every round: the earlier findings' in a later round, and the user's own in any
+  // round. A fix that leaves the failure elsewhere comes back as a finding of the verifier's. The verifier runs beside
+  // the round's reviewers, and only when there is a thread to answer.
   const stale = toVerify()
-  const answered = stale.length
-    ? must(await ag(verifierPrompt(stale, from()), { label: 'verifier', phase: 'Verify', ...tier('opus'), schema: VERIFY }), 'verifier')
-    : { threads: [], findings: [] }
-  addRaw('verifier', answered.findings)
-  const applied = applyAnswers(answered.threads)
-
-  const surfaces = list(scout.surfaces).filter(s => isStr(s.file))
-  const tags = new Set(surfaces.flatMap(s => (Array.isArray(s.tags) ? s.tags : [])))
-  const lensModel = name => (name === 'security' ? (tags.has('auth') || tags.has('untrusted_input') ? 'opus' : 'sonnet') : LENS_MODEL[name])
-
-  // A full pass runs round 1's lenses and Codex over the whole PR; any other round, the fix reviewer over the change.
-  let codex = { ran: false, reason: 'Codex runs only in a full pass' }
-  if (fullPass) {
-    const names = lensesFor(scout)
-    const cx = codexThunk()
-    const found = await parallel([...names.map(n => () => ag(lensPrompt(n), { label: `lens-${n}`, phase: 'Review', ...tier(lensModel(n)), schema: FINDINGS })), ...(cx ? [cx] : [])])
-    names.forEach((n, i) => addRaw(n, must(found[i], `lens-${n}`).findings))
-    codex = runCodex(cx ? found[names.length] : null)
-  } else {
-    const fr = must(await ag(fixReviewPrompt(), { label: 'fix-review', phase: 'Review', ...tier('opus'), schema: FINDINGS }), 'fix-review')
-    addRaw('fix-review', fr.findings)
+  let verifyLeft = stale.length
+    ? () => ag(verifierPrompt(stale, from()), { label: 'verifier', phase: 'Verify', ...tier('opus'), schema: VERIFY })
+    : null
+  let answered = { threads: [], findings: [] }
+  const verified = r => { answered = must(r, 'verifier'); addRaw('verifier', answered.findings) }
+  // The tracer, on Opus, over one range: the change since the last round, or the whole PR in a full pass. Its account
+  // goes in the run's record only.
+  const traceThunk = (start, later) => () => ag(tracerPrompt({ from: start, to: pr.head, later }), { label: 'tracer', phase: 'Review', ...tier('opus'), schema: TRACE })
+  const accounts = []
+  const traced = r => {
+    const t = must(r, 'tracer')
+    addRaw('tracer', t.findings)
+    if (isStr(t.account) && t.account.trim()) accounts.push(t.account.trim())
+    return t
   }
 
-  const c = must(await ag(consolidatorPrompt(surfaces, { fullPass }), { label: 'consolidator', phase: 'Consolidate', ...tier('opus'), schema: CONSOLIDATED }), 'consolidator')
+  // Round 1, and a later round whose last reviewed commit is gone, are full passes. Any other round runs the verifier
+  // and the tracer over the change since the last round; when the tracer says the change does more than answer the
+  // findings, a full pass follows, up to the limit per PR.
+  let fullPass = S.round === 1 || S.forced
+  let reason = S.forced ? 'the last reviewed commit is no longer in the branch\'s history' : ''
+  let limit = null
+  if (!fullPass) {
+    const out = await parallel([...(verifyLeft ? [verifyLeft] : []), traceThunk(from(), true)])
+    if (verifyLeft) verified(out[0])
+    verifyLeft = null
+    const t = traced(out[out.length - 1])
+    if (t.does_more === true) {
+      reason = isStr(t.reason) && t.reason.trim() ? t.reason.trim() : 'no reason given'
+      if (S.fullPasses < FULL_PASS_LIMIT) fullPass = true
+      else limit = `A full review was warranted (${reason}) but the limit of two per pull request was reached, so this needs a person.`
+    }
+  }
+  S.fullPass = fullPass
+
+  // A full pass: the scout, then round 1's lenses, Codex and the tracer over the whole PR in parallel, with the
+  // verifier when it hasn't run yet, then the consolidator. Without one there is no consolidator, and every raw
+  // finding is routed from its source's own values.
+  let codex = { ran: false, reason: 'Codex runs only in a full pass' }
+  let c = { findings: [], polish: [], refuted: [], covered: [], human_replies: [], note: '' }
+  if (fullPass) {
+    const scout = must(await ag(scoutPrompt(), { label: 'scout', phase: 'Scout', ...tier('sonnet'), schema: SCOUT }), 'scout')
+    const surfaces = list(scout.surfaces).filter(s => isStr(s.file))
+    const tags = new Set(surfaces.flatMap(s => (Array.isArray(s.tags) ? s.tags : [])))
+    const lensModel = name => (name === 'security' ? (tags.has('auth') || tags.has('untrusted_input') ? 'opus' : 'sonnet') : LENS_MODEL[name])
+    const names = lensesFor(scout)
+    const cx = codexThunk()
+    const out = await parallel([...(verifyLeft ? [verifyLeft] : []), traceThunk(pr.base, false),
+      ...names.map(n => () => ag(lensPrompt(n), { label: `lens-${n}`, phase: 'Review', ...tier(lensModel(n)), schema: FINDINGS })), ...(cx ? [cx] : [])])
+    let i = 0
+    if (verifyLeft) verified(out[i++])
+    traced(out[i++])
+    for (const n of names) addRaw(n, must(out[i++], `lens-${n}`).findings)
+    codex = runCodex(cx ? out[i] : null)
+    c = must(await ag(consolidatorPrompt(surfaces), { label: 'consolidator', phase: 'Consolidate', ...tier('opus'), schema: CONSOLIDATED }), 'consolidator')
+  }
+  const applied = applyAnswers(answered.threads)
   const { posted, backlog, dropped } = toPost(c)
 
   const states = [...applied.states, ...posted.map(f => ({ disposition: f.disposition, state: 'open', by: 'review' }))]
@@ -1032,7 +1067,7 @@ const main = async () => {
   const needsHuman = [...applied.needsHuman, ...(limit ? [{ thread: null, url: null, why: limit }] : [])]
   const waitingOn = (by, d) => states.filter(x => x.state === 'open' && x.by === by && (d === undefined || x.disposition === d)).length
   const waiting = { review: { blocked: waitingOn('review', 'blocked'), raised: waitingOn('review', 'raised') }, user: waitingOn('user') }
-  const record = { dropped: dropped.map(f => ({ headline: f.headline, location: f.location, reason: f.reason })), tracer: '' }
+  const record = { dropped: dropped.map(f => ({ headline: f.headline, location: f.location, reason: f.reason })), tracer: accounts.join('\n\n') }
   return result('reviewed', { verdict, round: S.round, full_pass: fullPass, auto_rounds_left: left, open, needs_human: needsHuman, review, waiting, record, codex: { ran: codex.ran, reason: codex.reason } },
     { from: fullPass ? pr.base : args.since, head: pr.head, limitReason: limit ? reason : null })
 }

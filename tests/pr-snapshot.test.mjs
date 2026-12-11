@@ -218,8 +218,9 @@ t('bad arguments or a moved head exit non-zero with nothing on stdout', () => {
 
 t('the script\'s args pass review-wf\'s input check', async () => {
   const args = argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb']))
-  const { result } = await runReviewWf(args, { scout: () => null })
-  assert.equal(result.stage, 'scout')
+  // since is set, so this is a later round: no scout runs, the tracer does.
+  const { result } = await runReviewWf(args, { tracer: () => null })
+  assert.equal(result.stage, 'tracer')
 })
 
 t('pr.json has one item per line, so a thread is found by its id', () => {

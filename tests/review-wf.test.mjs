@@ -60,20 +60,76 @@ test('every agent runs as a dev-work worker and its prompt starts with the revie
   for (const c of calls) { assert.equal(c.opts.agentType, 'dev-work:worker', c.label); assert.ok(c.label === 'codex' || c.prompt.startsWith(GOAL_TEXT), c.label) }
 })
 
-test('round 1 runs the scout, the lenses it picks plus correctness and intent, then the consolidator', async () => {
-  const { calls } = await run({ ...pr1, codex: { available: false, reason: 'not installed' } }, { scout: () => ({ surfaces: [], lenses: ['security'], full_pass: false, reason: '' }) })
-  assert.deepEqual(calls.map(c => c.label).sort(), ['consolidator', 'lens-correctness', 'lens-intent', 'lens-security', 'scout'])
+test('round 1 runs the scout, the lenses it picks plus correctness and intent, and the tracer, then the consolidator', async () => {
+  const { calls } = await run({ ...pr1, codex: { available: false, reason: 'not installed' } }, { scout: () => ({ surfaces: [], lenses: ['security'] }) })
+  assert.deepEqual(calls.map(c => c.label).sort(), ['consolidator', 'lens-correctness', 'lens-intent', 'lens-security', 'scout', 'tracer'])
   assert.ok(calls.findIndex(c => c.label === 'consolidator') === calls.length - 1)
 })
 
+// ---- The use-case tracer, and later rounds without scout or lenses ----
+const TEST_WEAKENING_START = 'Test weakening. A change that weakens an existing test is a blocking finding'
+test('round 1 runs the tracer beside the lenses and codex, on Opus, and its findings reach the consolidator', async () => {
+  const { calls, result } = await run(pr1, { tracer: () => ({ findings: [rawF({ lens: 'tracer', headline: 'USE-BROKEN' })], does_more: false, reason: '', account: 'ACCOUNT' }) })
+  const tr = calls.find(c => c.label === 'tracer'); assert.equal(tr.opts.model, 'opus')
+  assert.match(calls.find(c => c.label === 'consolidator').prompt, /USE-BROKEN/)
+  assert.equal(result.record.tracer, 'ACCOUNT')
+})
+test('a later round runs only the verifier and the tracer on the change since the last round', async () => {
+  const { calls } = await run(laterArgs([thread('T1', rv(1), [{ author: 'seb', at: 2, mark: dv(1) }])]))
+  assert.deepEqual(calls.map(c => c.label).sort(), ['tracer', 'verifier'])
+  assert.match(calls.find(c => c.label === 'tracer').prompt, new RegExp(`git diff ${sha('a')} ${sha('c')}`))
+})
+test('a later round posts the tracer\'s and verifier\'s findings routed like any other', async () => {
+  const { result } = await run(laterArgs([]), { tracer: () => ({ findings: [rawF({ severity: 'high', likelihood: 'likely' })], does_more: false, reason: '', account: '' }) })
+  assert.match(result.review.comments[0].body, /^🛑 \*\*Blocked\*\*/); assert.equal(result.verdict, 'needs_work')
+})
+test('when the tracer says the change does more, a full pass runs, at most two per PR', async () => {
+  const more = { tracer: () => ({ findings: [], does_more: true, reason: 'adds a sync engine', account: '' }) }
+  const second = await run(laterArgs([]), more)
+  assert.ok(second.calls.some(c => c.label === 'scout')); assert.ok(second.calls.some(c => c.label === 'codex')); assert.equal(second.result.full_pass, true)
+  assert.match(second.result.review.body, /because adds a sync engine/)
+  const third = await run({ ...laterArgs([]), rounds: [review(1, { full: true }), review(2, { full: true, at: 2 })] }, more)
+  assert.ok(!third.calls.some(c => c.label === 'scout')); assert.equal(third.result.verdict, 'needs_human')
+})
+test('the testing lens and the verifier carry the test-weakening paragraph, and the scout always sends test changes to the testing lens', async () => {
+  const one = await run(pr1, { scout: () => ({ surfaces: [], lenses: ['testing'] }) })
+  assert.ok(one.prompt('lens-testing').includes(TEST_WEAKENING_START))
+  assert.match(one.prompt('scout'), /A change to an existing test file, or to shared test code \(helpers, fixtures, mocks, stand-ins, setup, test config\), always warrants the testing lens\./)
+  const later = await run(laterArgs([thread('T1', rv(1), [{ author: 'seb', at: 2, mark: dv(1) }])]))
+  assert.ok(later.prompt('verifier').includes(TEST_WEAKENING_START))
+})
+test('the tracer prompt states the goal and asks for an account, with no checklist', async () => {
+  const { prompt } = await run(pr1); const p = prompt('tracer')
+  assert.match(p, /uses/); assert.match(p, /account/); assert.match(p, /README/); assert.match(p, /AGENTS\.md/); assert.doesNotMatch(p, /pr\.json/)
+})
+test('in a full pass the tracer reads the whole PR, and in a tracer-requested one both tracer runs reach the consolidator', async () => {
+  const one = await run(pr1)
+  assert.ok(one.prompt('tracer').includes(`git diff ${sha('b')} ${sha('c')}`)); assert.match(one.prompt('tracer'), /does_more: false and reason: ''/)
+  let n = 0
+  const { calls, result } = await run(laterArgs([]), { tracer: () => ({ findings: [rawF({ lens: 'tracer', headline: `RUN-${++n}` })], does_more: true, reason: 'adds a sync engine', account: `ACCOUNT-${n}` }) })
+  const tracers = calls.filter(c => c.label === 'tracer')
+  assert.equal(tracers.length, 2); assert.ok(tracers[1].prompt.includes(`git diff ${sha('b')} ${sha('c')}`))
+  assert.match(calls.find(c => c.label === 'consolidator').prompt, /tracer-1 .*RUN-1[\s\S]*tracer-2 .*RUN-2/)
+  assert.equal(result.record.tracer, 'ACCOUNT-1\n\nACCOUNT-2')
+})
+test('a later round routes a backlog finding to For later and a dropped one to the record', async () => {
+  const { result } = await run({ ...laterArgs([]), robustness: 'personal' }, { tracer: () => ({ findings: [rawF({ severity: 'low', likelihood: 'plausible', headline: 'LATER' }), rawF({ severity: 'low', likelihood: 'remote', headline: 'GONE' })], does_more: false, reason: '', account: '' }) })
+  assert.equal(result.review.comments.length, 0); assert.match(result.review.body, /For later \(1\)[\s\S]*LATER/)
+  assert.deepEqual(result.record.dropped.map(d => d.headline), ['GONE'])
+})
+test('a tracer or verifier that returns nothing in a later round fails the run at that agent', async () => {
+  assert.equal((await run(laterArgs([]), { tracer: () => null })).result.stage, 'tracer')
+  assert.equal((await run(laterArgs([thread('T1', rv(1), [{ author: 'seb', at: 2, mark: dv(1) }])]), { verifier: () => null })).result.stage, 'verifier')
+})
+
 test('without a design the intent lens never runs and the review still completes', async () => {
-  const { calls, result } = await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } }, { scout: () => ({ surfaces: [], lenses: ['intent'], full_pass: false, reason: '' }) })
+  const { calls, result } = await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } }, { scout: () => ({ surfaces: [], lenses: ['intent'] }) })
   assert.ok(!calls.some(c => c.label === 'lens-intent')); assert.equal(result.status, 'reviewed')
   assert.doesNotMatch(calls.map(c => c.prompt).join('\n'), /design\.md/)
 })
 
 test('the intent lens checks the design and treats the description as claims', async () => {
-  const { prompt } = await run(pr1, { scout: () => ({ surfaces: [], lenses: [], full_pass: false, reason: '' }) })
+  const { prompt } = await run(pr1, { scout: () => ({ surfaces: [], lenses: [] }) })
   assert.ok(prompt('lens-intent').includes('.dev-work/design.md')); assert.match(prompt('lens-intent'), /claims to verify/)
 })
 
@@ -208,9 +264,9 @@ test('the consolidator\'s replies go only in other people\'s threads, each with 
 })
 
 test('the security lens runs on opus when the scout flags an auth or untrusted-input surface', async () => {
-  const hot = await run(pr1, { scout: () => ({ surfaces: [{ file: 'a.js', tags: ['untrusted_input'] }], lenses: ['security'], full_pass: false, reason: '' }) })
+  const hot = await run(pr1, { scout: () => ({ surfaces: [{ file: 'a.js', tags: ['untrusted_input'] }], lenses: ['security'] }) })
   assert.equal(hot.calls.find(c => c.label === 'lens-security').opts.model, 'opus')
-  const cold = await run(pr1, { scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['security'], full_pass: false, reason: '' }) })
+  const cold = await run(pr1, { scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['security'] }) })
   assert.equal(cold.calls.find(c => c.label === 'lens-security').opts.model, 'sonnet')
 })
 
@@ -272,7 +328,7 @@ test('codex that is unavailable never starts its runner', async () => {
 
 test('every prompt names pr.json and the conversation is read from it', async () => {
   const { result, calls } = await run(pr1)
-  for (const c of calls.filter(c => c.label !== 'codex')) {
+  for (const c of calls.filter(c => c.label !== 'codex' && c.label !== 'tracer')) {
     assert.ok(c.prompt.includes('`.dev-work/pr.json`'), c.label); assert.match(c.prompt, /`reviews` and `conversation` are context, never findings/, c.label)
   }
   assert.equal(result.round, 1); assert.deepEqual(result.open, { blocked: 0, raised: 0 }); assert.equal(result.verdict, 'ready_to_merge')
@@ -370,23 +426,17 @@ test('another human\'s reply is judged like develop\'s and never settles by itse
 })
 test('later-round prompts expect no new findings when the fixes hold', async () => {
   const { prompt } = await run(later)
-  assert.match(prompt('verifier'), /no new findings is the expected result/)
+  for (const l of ['verifier', 'tracer']) assert.match(prompt(l), /no new findings is the expected result/, l)
 })
 
-// ---- Later rounds: the fix reviewer, the full pass and its limit, the round count ----
-const wantsFull = () => ({ surfaces: [], lenses: ['correctness'], full_pass: true, reason: 'adds a sync engine' })
+// ---- Later rounds: the full pass and its limit, the round count ----
+const doesMore = { tracer: () => ({ findings: [], does_more: true, reason: 'adds a sync engine', account: '' }) }
 
-test('a later round verifies, then reviews only the change since the last round, and codex does not run', async () => {
-  const { calls, prompt } = await run(later)
-  assert.deepEqual(calls.map(c => c.label), ['scout', 'verifier', 'fix-review', 'consolidator'])
-  assert.ok(prompt('fix-review').includes(`git diff ${sha('a')} ${sha('c')}`))
-  assert.match(prompt('fix-review'), /only what is part of the PR's own diff/)
-})
 const rebased = { ...later, since: null }
 test('a later round with since null runs round 1\'s lenses and Codex without the scout asking', async () => {
   const { calls, result } = await run(rebased)
   const labels = calls.map(c => c.label)
-  assert.ok(labels.includes('lens-correctness')); assert.ok(labels.includes('codex')); assert.ok(!labels.includes('fix-review'))
+  assert.ok(labels.includes('lens-correctness')); assert.ok(labels.includes('codex')); assert.ok(labels.includes('tracer'))
   assert.equal(result.full_pass, true); assert.equal(result.auto_rounds_left, 2)
   assert.match(result.review.body, /round=2 full=true verdict=/)
   assert.match(result.review.body, /Ran a full re-review because the last reviewed commit is no longer in the branch's history; the round count restarts\./)
@@ -406,20 +456,14 @@ test('a later round with since null never skips as nothing new', async () => {
   const { calls } = await run({ ...rebased, pr: { ...rebased.pr, head: sha('a') }, threads: [thread('T1', rv(1), [])] })
   assert.equal(calls[0].label, 'scout')
 })
-test('when the scout says the change needs it, a full pass runs after the verifier, with codex, and restarts the count', async () => {
-  const { calls, result } = await run(later, { scout: wantsFull })
-  const labels = calls.map(c => c.label)
-  assert.ok(labels.indexOf('verifier') < labels.indexOf('lens-correctness')); assert.ok(labels.includes('codex')); assert.ok(!labels.includes('fix-review'))
-  assert.equal(result.full_pass, true); assert.match(result.review.body, /^\*\*Round 2: full review\.\*\*/)
-})
 test('a full pass dedupes against existing threads', async () => {
-  const { prompt } = await run(later, { scout: wantsFull })
+  const { prompt } = await run(later, doesMore)
   assert.match(prompt('consolidator'), /^- T1: review, open$/m); assert.match(prompt('consolidator'), /covered/)
 })
-test('a third full pass is never run: the round reviews the fixes and flags a person', async () => {
+test('a full pass over the limit flags a person beside a blocked thread the author can still act on', async () => {
   const two = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { full: true, at: 2, commit: sha('a') })] }
-  const { calls, result } = await run(two, { scout: wantsFull })
-  assert.ok(calls.some(c => c.label === 'fix-review')); assert.ok(!calls.some(c => c.label.startsWith('lens-') || c.label === 'codex'))
+  const { calls, result } = await run(two, doesMore)
+  assert.ok(!calls.some(c => c.label.startsWith('lens-') || c.label === 'codex' || c.label === 'consolidator'))
   assert.equal(result.full_pass, false); assert.match(result.review.body, /full review was warranted \(adds a sync engine\) but the limit of two per pull request was reached/)
   assert.ok(result.needs_human.some(n => n.thread === null && /limit/.test(n.why)))
   // T1 is blocked and the author can still act on it, so the verdict stays needs_work and the cap is listed beside it
@@ -427,7 +471,7 @@ test('a third full pass is never run: the round reviews the fixes and flags a pe
 })
 test('a full pass the limit blocked, with nothing else open, is needs_human', async () => {
   const two = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { full: true, at: 2, commit: sha('a') })] }
-  const { result } = await run(two, { scout: wantsFull, verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
+  const { result } = await run(two, { ...doesMore, verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
   assert.equal(result.verdict, 'needs_human'); assert.equal(result.open.blocked, 0)
   assert.match(result.review.body, /Only threads that need a person's judgement are left\./)
   assert.match(result.review.body, /limit of two per pull request was reached/)
@@ -443,7 +487,7 @@ test('round 3 since the last full pass sets auto_rounds_left to 0 and the line s
 test('the limit is a flag on any verdict, and the reviewer keeps reviewing past it', async () => {
   const four = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { at: 2, commit: sha('a') }), review(3, { at: 3, commit: sha('a') })] }
   const { calls, result } = await run(four, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
-  assert.ok(calls.some(c => c.label === 'scout')); assert.equal(result.round, 4); assert.equal(result.verdict, 'ready_to_merge'); assert.equal(result.auto_rounds_left, 0)
+  assert.ok(calls.some(c => c.label === 'tracer')); assert.equal(result.round, 4); assert.equal(result.verdict, 'ready_to_merge'); assert.equal(result.auto_rounds_left, 0)
 })
 test('the user\'s reply in a reviewer thread does not restart the round count', async () => {
   const replied = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { at: 2, commit: sha('a') })],
@@ -459,17 +503,17 @@ test('a develop or other human reply does not restart the count', async () => {
 })
 test('a full pass in round 3 restarts the count and says so in the recap', async () => {
   const three = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { at: 2, commit: sha('a') })] }
-  const { result } = await run(three, { scout: wantsFull, verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', 'a.js:4', 'no')] }) })
+  const { result } = await run(three, { ...doesMore, verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', 'a.js:4', 'no')] }) })
   assert.equal(result.verdict, 'needs_work'); assert.equal(result.auto_rounds_left, 2); assert.doesNotMatch(result.review.body, /automatic rounds/)
   assert.match(result.review.body, /Ran a full re-review because adds a sync engine; the round count restarts\./)
   assert.match(result.review.body, /round=3 full=true verdict=needs_work auto_rounds_left=2 -->$/)
 })
 test('only a marker with full=true counts as a full pass', async () => {
   const nonFull = { ...later, rounds: [review(1, { full: false, at: 1, commit: sha('a') }), review(2, { full: false, at: 2, commit: sha('a') })] }
-  const { calls } = await run(nonFull, { scout: wantsFull })
+  const { calls } = await run(nonFull, doesMore)
   assert.ok(calls.some(c => c.label === 'lens-correctness'))   // zero full passes so far, so a full pass is allowed
   const fulls = { ...later, rounds: [review(1, { full: true, at: 1, commit: sha('a') }), review(2, { full: true, at: 2, commit: sha('a') })] }
-  assert.ok(!(await run(fulls, { scout: wantsFull })).calls.some(c => c.label === 'lens-correctness'))
+  assert.ok(!(await run(fulls, doesMore)).calls.some(c => c.label === 'lens-correctness'))
 })
 test('human comments are never counted as rounds', async () => {
   const humanReview = { ...later, rounds: [...later.rounds, { author: 'stranger', commit: sha('a'), submitted_at: iso(1.5), created_at: iso(1.5), mark: '<!-- dev-work:review round=5 full=true verdict=needs_work auto_rounds_left=2 -->' }] }
@@ -499,17 +543,17 @@ test('a last round with no usable commit runs the full review and never counts a
   const odd = { ...rebased, pr: { ...later.pr, head: sha('a') }, rounds: [review(1, { full: true, at: 1, commit: null })], threads: [thread('T1', rv(1), [])] }
   const { calls } = await run(odd)
   const labels = calls.map(c => c.label)
-  assert.equal(labels[0], 'scout'); assert.ok(labels.includes('lens-correctness')); assert.ok(!labels.includes('fix-review'))
+  assert.equal(labels[0], 'scout'); assert.ok(labels.includes('lens-correctness')); assert.ok(labels.includes('tracer'))
 })
 test('a reply whose time cannot be read counts as new, so the round runs', async () => {
   const same = { ...later, pr: { ...later.pr, head: sha('a') } }
   same.threads = [{ ...same.threads[0], comments: [same.threads[0].comments[0], { ...same.threads[0].comments[1], created_at: null }] }]
   const { calls } = await run(same)
-  assert.equal(calls[0].label, 'scout')
+  assert.ok(calls.some(c => c.label === 'tracer'))
 })
 test('a later round never mentions a finding that was never posted', async () => {
-  const { prompt } = await run(later)
-  for (const l of ['fix-review', 'consolidator', 'scout']) assert.match(prompt(l), /no new findings is the expected result/)
+  const { prompt } = await run(later, doesMore)
+  for (const l of ['verifier', 'tracer', 'consolidator']) assert.match(prompt(l), /no new findings is the expected result/, l)
   assert.doesNotMatch(prompt('consolidator'), /left out/)
 })
 
@@ -612,7 +656,8 @@ test('other people\'s threads are context: never verified, resolved or counted',
   const withHuman = { ...later, threads: [...later.threads, thread('H1', null, [], {}, 'stranger')] }
   const { result, prompt } = await run(withHuman, { verifier: () => ({ threads: [v('H1', 'resolve', 'fix', 'a.js:1', 'x'), v('T1', 'resolve', 'fix', 'a.js:5', 'ok')] }) })
   assert.deepEqual(result.review.resolve, ['T1']); assert.doesNotMatch(prompt('verifier'), /^- H1$/m)
-  assert.match(prompt('consolidator'), /^- H1: teammate, open$/m); assert.deepEqual(result.open, { blocked: 0, raised: 0 })
+  assert.deepEqual(result.open, { blocked: 0, raised: 0 })
+  assert.match((await run(withHuman, doesMore)).prompt('consolidator'), /^- H1: teammate, open$/m)
 })
 test('a thread the user started and resolved themselves is closed: not counted, not rechecked, not unresolved', async () => {
   const closed = thread('U1', null, [], { resolved: true, by: 'seb' })
@@ -642,7 +687,7 @@ test('a thread the user started and someone else resolved is still counted open'
 test('a thread the user starts is a finding: verified, counted, and resolved once settled on the user\'s PR', async () => {
   const withUser = { ...later, threads: [...later.threads, thread('U1', null, [])] }
   const open = await run(withUser)
-  assert.match(open.prompt('verifier'), /^- U1$/m); assert.match(open.prompt('consolidator'), /^- U1: user, open$/m); assert.equal(open.result.open.blocked, 2); assert.equal(open.result.waiting.user, 1); assert.equal(open.result.verdict, 'needs_work')
+  assert.match(open.prompt('verifier'), /^- U1$/m); assert.match((await run(withUser, doesMore)).prompt('consolidator'), /^- U1: user, open$/m); assert.equal(open.result.open.blocked, 2); assert.equal(open.result.waiting.user, 1); assert.equal(open.result.verdict, 'needs_work')
   const answeredByUser = { ...later, threads: [...later.threads, thread('U1', null, [{ author: 'seb', mark: null, at: 2 }])] }
   const settled = await run(answeredByUser, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:5', 'ok'), v('U1', 'resolve', 'user', '', 'Left as it is.')] }) })
   assert.deepEqual(settled.result.review.resolve, ['T1', 'U1']); assert.equal(settled.result.open.blocked, 0); assert.equal(settled.result.verdict, 'ready_to_merge')
@@ -689,12 +734,12 @@ test('on an unchanged head a thread the user started after the last round, or a 
 test('a thread the user opened since the last round runs a round on the same head', async () => {
   const u = thread('U1', null, []); u.comments[0].created_at = iso(2)
   const { calls, result } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), []), u] })
-  assert.equal(calls[0].label, 'scout'); assert.equal(result.status, 'reviewed')
+  assert.ok(calls.some(c => c.label === 'tracer')); assert.equal(result.status, 'reviewed')
 })
 test('a reply in someone else\'s thread since the last round also runs a round', async () => {
   const h = thread('H1', null, [{ author: 'stranger', mark: null, at: 2 }], {}, 'stranger')
   const { calls } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), []), h] })
-  assert.equal(calls[0].label, 'scout')
+  assert.ok(calls.some(c => c.label === 'tracer'))
 })
 test('an older user thread with nothing new is no_change and counts in open', async () => {
   const { result, calls } = await run({ ...later, pr: { ...later.pr, head: sha('a') }, threads: [thread('T1', rv(1), []), thread('U1', null, [])] })
@@ -751,7 +796,8 @@ test('the same head as since and nothing new from anyone but the reviewer posts 
 })
 test('every prompt names pr.json and the design file, and carries the logins and the reviewer', async () => {
   const { calls } = await run({ ...pr1, logins: ['seb', 'seb-work'], reviewer: 'seb' })
-  for (const c of calls.filter(c => c.label !== 'codex')) {
+  // The tracer reads no thread and no description, so it is not told where pr.json is.
+  for (const c of calls.filter(c => c.label !== 'codex' && c.label !== 'tracer')) {
     assert.ok(c.prompt.includes('`.dev-work/pr.json`'), c.label); assert.ok(c.prompt.includes('`.dev-work/design.md`'), c.label)
     assert.ok(c.prompt.includes('seb, seb-work'), c.label)
   }
@@ -771,7 +817,7 @@ test('no code reads a body, an emoji or a bold prefix', () => {
 })
 test('no prompt carries a field the args no longer have', async () => {
   for (const args of [pr1, later]) {
-    const { calls } = await run(args, { scout: wantsFull })
+    const { calls } = await run(args, doesMore)
     for (const c of calls) assert.doesNotMatch(c.prompt, /(?<!returns )undefined/, c.label)   // the correctness lens says "returns undefined"
   }
 })
@@ -782,7 +828,7 @@ test('a reviewed round reports in fixed lines with the commit range and no JSON'
   // round 2 was a full pass, so one automatic round is left and no "Automatic rounds" line is printed
   const args = { ...later, rounds: [review(1, { full: true, at: 1 }), review(2, { full: true, at: 2 })], threads: [...later.threads, parked, thread('U1', null, [])] }
   const { result } = await run(args, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', '', 'no')] }),
-    consolidator: () => ({ ...empty, findings: [f({ severity: 'low', likelihood: 'likely' })] }) })
+    tracer: () => ({ findings: [rawF({ severity: 'low', likelihood: 'likely' })], does_more: false, reason: '', account: '' }) })
   assert.equal(result.report, [
     `- Round 3: changes since round 2, aaaaaaa..ccccccc. Verdict: needs work`,
     '- Waiting on fixes: 🛑 1 · 🙋 1 from the review, 1 of yours',
@@ -797,7 +843,7 @@ test('a full review reports its range from the base, and why Codex did not run',
 test('the report says when there is no design, when the limit was hit and when automatic rounds are used up', async () => {
   const noDesign = await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } })
   assert.match(noDesign.result.report, /^- Design: none, reviewed against the description only$/m)
-  const capped = await run({ ...later, rounds: [review(1, { full: true, at: 1 }), review(2, { full: true, at: 2 }), review(3, { at: 3 })] }, { scout: wantsFull })
+  const capped = await run({ ...later, rounds: [review(1, { full: true, at: 1 }), review(2, { full: true, at: 2 }), review(3, { at: 3 })] }, doesMore)
   assert.match(capped.result.report, /^- Needs you: a full review over the limit \(adds a sync engine\)$/m)
   assert.match(capped.result.report, /^- Automatic rounds: none left, later rounds wait for you$/m)
 })
@@ -864,8 +910,10 @@ test('a user thread the user answered after develop is open again, not waiting',
 test('the verifier\'s findings join the raw findings with source verifier', async () => {
   const t = thread('T1', rv(1), [{ author: 'seb', at: 2, mark: dv(1) }])
   const fnd = rawF({ lens: 'verifier', headline: 'Variant still fails' })
-  const { prompt } = await run(laterArgs([t]), { verifier: () => ({ threads: [], findings: [fnd] }) })
-  assert.match(prompt('consolidator'), /- verifier-1 \(defect, medium, likely, verifier\): Variant still fails/)
+  const direct = await run(laterArgs([t]), { verifier: () => ({ threads: [], findings: [fnd] }) })
+  assert.match(direct.result.review.comments[0].body, /^🛑 \*\*Blocked\*\* · Defect · Medium, likely: Variant still fails · `a\.js:3` · verifier · PLAUSIBLE/)
+  const full = await run(laterArgs([t]), { ...doesMore, verifier: () => ({ threads: [], findings: [fnd] }) })
+  assert.match(full.prompt('consolidator'), /- verifier-1 \(defect, medium, likely, verifier\): Variant still fails/)
 })
 test('the verifier is told each thread\'s disposition and to read every reply', async () => {
   const t = thread('T1', rv(1, 'raised', 'defect', 'low', 'likely'), [{ author: 'seb', at: 2, mark: dv(1) }])
@@ -880,7 +928,7 @@ test('the summary links the open threads behind its counts', async () => {
 })
 test('findings posted in the round are counted as new beside the linked threads', async () => {
   const t = thread('T1', rv(1), [{ author: 'seb', at: 2, mark: dv(1) }])
-  const { result } = await run(laterArgs([t]), { 'fix-review': () => ({ findings: [rawF()] }), consolidator: () => ({ ...empty, findings: [f({ sources: ['fix-review-1'] })] }) })
+  const { result } = await run(laterArgs([t]), { tracer: () => ({ findings: [rawF()], does_more: false, reason: '', account: '' }) })
   assert.match(result.review.body, /2 🛑 waiting on fixes \(\[thread\]\(https:\/\/github\.com\/o\/r\/pull\/7#T1\) and 1 new in this round\)/)
 })
 
@@ -904,7 +952,7 @@ test('a polish deletion is an empty suggestion block and a trailing newline adds
 })
 test('the consolidator is told not to repeat polish an existing thread already suggests', async () => {
   const t = thread('P1', '<!-- dev-work:review round=1 disposition=polish -->', [])
-  const { calls } = await run({ ...pr1, since: sha('a'), rounds: [review(1, { full: true })], threads: [t] }, {})
+  const { calls } = await run({ ...pr1, since: sha('a'), rounds: [review(1, { full: true })], threads: [t] }, doesMore)
   assert.match(calls.find(c => c.label === 'consolidator').prompt, /polish: leave out a polish edit when any existing thread/)
 })
 test('a single-line polish range omits start_line', async () => {
