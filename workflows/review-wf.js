@@ -627,8 +627,11 @@ const applyAnswers = answers => {
       const settles = opener(t) === 'user' ? byUser : t.disposition === 'blocked' ? fixed || byUser : true
       if (!settles) action = 'none'
     }
-    // A user's reply in a raised reviewer thread is the user's to settle: a resolve or a rewrite that isn't basis user is not accepted.
-    if (opener(t) === 'review' && t.disposition === 'raised' && userAfterReviewer(t) && !(v && v.basis === 'user') && action !== 'none') action = 'none'
+    // A user's reply in a raised reviewer thread is the user's to settle: a resolve or a rewrite that isn't basis user is not
+    // accepted. The exception is a fix: once develop has answered the user's comment and the verifier shows the failure gone
+    // with file:line, the thread settles, so "fix it" doesn't stay open after the fix.
+    const fixShown = !!v && action === 'resolve' && v.basis === 'fix' && isStr(v.evidence) && EVIDENCE_RE.test(v.evidence) && developHasLastWord(t)
+    if (opener(t) === 'review' && t.disposition === 'raised' && userAfterReviewer(t) && !(v && v.basis === 'user') && !fixShown && action !== 'none') action = 'none'
     if (action === 'push_back') {
       if (t.comments.slice(1).some(c => c.kind === 'reviewer' && field(c.mark, 'reply') === 'pushback')) action = 'needs_person'
     }

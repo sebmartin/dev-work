@@ -1112,6 +1112,15 @@ test('a verifier that settles a raised thread over the user\'s "fix it" is not a
   const { result } = await run(a, { verifier: () => ({ threads: [v('T1', 'resolve', 'answer', '', 'Answered.')], findings: [] }) })
   assert.ok(!result.review.resolve.includes('T1')); assert.ok(!result.review.replies.some(r => /Settled/.test(r.body)))
 })
+test('a raised thread the user said "fix it" in settles once develop has answered and the fix is shown', async () => {
+  const raised = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2 }, { author: 'seb', at: 3, mark: dv(2) }])
+  const a = { ...pr1, rounds: [review(1, { full: true })], since: sha('a'), threads: [raised] }
+  const ok = await run(a, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', 'a.js:3', 'Fixed.')], findings: [] }) })
+  assert.ok(ok.result.review.resolve.includes('T1')); assert.match(ok.result.review.replies[0].body, /reply=settled/)
+  // Without file:line evidence it stays open.
+  const bare = await run(a, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', '', 'Fixed.')], findings: [] }) })
+  assert.ok(!bare.result.review.resolve.includes('T1'))
+})
 test('a raised thread parked by an earlier version is not listed under Needs you', async () => {
   const t = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2, mark: rp(2, 'needs_person') }])
   const { result } = await run({ ...pr1, rounds: [review(1, { full: true }), review(2, { at: 2 })], since: sha('a'), threads: [t] }, { verifier: () => ({ threads: [], findings: [] }) })
