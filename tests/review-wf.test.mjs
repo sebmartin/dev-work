@@ -1121,6 +1121,26 @@ test('a raised thread the user said "fix it" in settles once develop has answere
   const bare = await run(a, { verifier: () => ({ threads: [v('T1', 'resolve', 'fix', '', 'Fixed.')], findings: [] }) })
   assert.ok(!bare.result.review.resolve.includes('T1'))
 })
+test('a raised thread the user replied in is judged like a blocked one: the verifier\'s answer is posted as given', async () => {
+  const raised = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2 }, { author: 'seb', at: 3, mark: dv(2) }])
+  const a = { ...pr1, rounds: [review(1, { full: true })], since: sha('a'), threads: [raised] }
+  // User said fix it, develop said fixed, the verifier finds it still failing: the reply is posted, the thread stays open.
+  const still = await run(a, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'fix', 'a.js:3', 'Still fails for an empty list at a.js:3.')], findings: [] }) })
+  assert.match(still.result.review.replies[0].body, /^\*\*Still open:\*\*/); assert.match(still.result.review.replies[0].body, /empty list/)
+  assert.ok(!still.result.review.resolve.includes('T1'))
+  // A push back is posted as it is, never rewritten into a settle, and is not listed under Needs you.
+  const pb = await run(a, { verifier: () => ({ threads: [v('T1', 'push_back', 'decline', 'a.js:3', 'Declining is not enough here.')], findings: [] }) })
+  assert.match(pb.result.review.replies[0].body, /Declining is not enough/); assert.doesNotMatch(pb.result.review.replies[0].body, /reply=settled/)
+  assert.deepEqual(pb.result.needs_human, [])
+  // Only when the verifier asks for a person is it listed.
+  const np = await run(a, { verifier: () => ({ threads: [v('T1', 'needs_person', 'decline', '', 'Each side holds its view.')], findings: [] }) })
+  assert.equal(np.result.needs_human.length, 1)
+  // A resolve on the author's answer alone is not accepted; with the user's say-so it is.
+  const ans = await run(a, { verifier: () => ({ threads: [v('T1', 'resolve', 'answer', '', 'Answered.')], findings: [] }) })
+  assert.ok(!ans.result.review.resolve.includes('T1'))
+  const usr = await run(a, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'The user said leave it.')], findings: [] }) })
+  assert.ok(usr.result.review.resolve.includes('T1'))
+})
 test('a raised thread parked by an earlier version is not listed under Needs you', async () => {
   const t = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2, mark: rp(2, 'needs_person') }])
   const { result } = await run({ ...pr1, rounds: [review(1, { full: true }), review(2, { at: 2 })], since: sha('a'), threads: [t] }, { verifier: () => ({ threads: [], findings: [] }) })

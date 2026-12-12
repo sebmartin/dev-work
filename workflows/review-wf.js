@@ -618,27 +618,24 @@ const applyAnswers = answers => {
   for (const t of findingThreads()) {
     let v = given.get(t.id)
     let action = v && isStr(v.action) ? v.action : 'none'
+    // A raised reviewer thread the user replied in after the reviewer is the user's to settle, judged like a blocked one.
+    const userRaised = opener(t) === 'review' && t.disposition === 'raised' && userAfterReviewer(t)
     // Only an entry that says none is an answer. A thread the verifier left out, or answered with something unusable
     // (a resolve with no file:line, a still_wrong with no reply), has no answer.
     const answeredNone = !!v && v.action === 'none'
     if (action === 'resolve') {
       const byUser = v.basis === 'user' && userAfterReviewer(t)
       const fixed = v.basis === 'fix' && isStr(v.evidence) && EVIDENCE_RE.test(v.evidence)
-      const settles = opener(t) === 'user' ? byUser : t.disposition === 'blocked' ? fixed || byUser : true
+      const settles = opener(t) === 'user' ? byUser : (t.disposition === 'blocked' || userRaised) ? fixed || byUser : true
       if (!settles) action = 'none'
     }
-    // A user's reply in a raised reviewer thread is the user's to settle: a resolve or a rewrite that isn't basis user is not
-    // accepted. The exception is a fix: once develop has answered the user's comment and the verifier shows the failure gone
-    // with file:line, the thread settles, so "fix it" doesn't stay open after the fix.
-    const fixShown = !!v && action === 'resolve' && v.basis === 'fix' && isStr(v.evidence) && EVIDENCE_RE.test(v.evidence) && developHasLastWord(t)
-    if (opener(t) === 'review' && t.disposition === 'raised' && userAfterReviewer(t) && !(v && v.basis === 'user') && !fixShown && action !== 'none') action = 'none'
     if (action === 'push_back') {
       if (t.comments.slice(1).some(c => c.kind === 'reviewer' && field(c.mark, 'reply') === 'pushback')) action = 'needs_person'
     }
-    // A raised thread is not verified: any answer from the author's side settles it, and only a reply that moves
-    // severity or likelihood changes its disposition. The verifier's push back or request for a person is not posted.
-    // A user's own answer (basis user) is never rewritten: "fix it" stays a still_wrong for develop to act on.
-    if (opener(t) === 'review' && t.disposition === 'raised' && !(v && v.basis === 'user') && ['push_back', 'needs_person', 'still_wrong'].includes(action) && !movedValues(t, v)) {
+    // A raised thread nobody but develop or a teammate answered is not verified: any answer from the author's side settles
+    // it, and only a reply that moves severity or likelihood changes its disposition. The verifier's push back, request for a
+    // person or still_wrong is not posted. A thread the user replied in (userRaised) is posted as the verifier gave it.
+    if (opener(t) === 'review' && t.disposition === 'raised' && !userRaised && ['push_back', 'needs_person', 'still_wrong'].includes(action) && !movedValues(t, v)) {
       if (repliedAfterReviewer(t)) {
         v = { ...v, action: 'resolve', basis: 'answer', evidence: '', reply: 'This was raised, not blocking. The author has answered it, so it is settled here.' }
         given.set(t.id, v)
@@ -666,7 +663,7 @@ const applyAnswers = answers => {
       state = 'open'
     } else if (action === 'needs_person') {
       out.replies.push({ thread: t.id, body: `${NEEDS} ${s.reply}${mark('needs_person', now)}`, state: 'needs_person', text: s.reply })
-      if (!CLOSED_BY_ROUTE.includes(disposition) && disposition !== 'raised') needs(t, s.reply)
+      if (!CLOSED_BY_ROUTE.includes(disposition) && (disposition !== 'raised' || userRaised)) needs(t, s.reply)
       state = 'needs_person'
     } else action = 'none'
     if (action === 'none') {
