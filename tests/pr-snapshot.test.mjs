@@ -11,6 +11,7 @@ import { run as runReviewWf } from './review-wf-harness.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SCRIPT = join(ROOT, 'scripts/pr-snapshot.sh')
+const LATE_SCRIPT = join(ROOT, 'scripts/pr-late-comments.sh')
 const FAKE_GH = join(ROOT, 'tests/fixtures/fake-gh')
 
 const has = cmd => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0
@@ -37,7 +38,7 @@ after(() => { for (const d of temps) rmSync(d, { recursive: true, force: true })
 // commit) and the head H, a child of O; or, with rebased, a head H' on B that doesn't descend from O. main moves on
 // to M after B, so the PR's base ref (M) and the merge base (B) differ.
 function setup({ reviews, threads, files, comments, prAuthor = 'seb', rebased = false, design, roundAuthor = 'seb', oldSha,
-  pending = false, replyBody, headOid, pages = 1, nullAuthors = false, codex } = {}) {
+  pending = false, replyBody, headOid, pages = 1, nullAuthors = false, codex, pullComments } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'pr-snapshot-'))
   temps.push(tmp)
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, env: { ...process.env, ...GIT_ENV }, encoding: 'utf8' }).trim()
@@ -85,6 +86,7 @@ function setup({ reviews, threads, files, comments, prAuthor = 'seb', rebased = 
   write('threads.json', (threads ?? paged(defaultThreads, pages)).map(p => gql('reviewThreads', p)))
   write('files.json', files ?? paged(defaultFiles, pages))
   write('comments.json', comments ?? paged(defaultComments, pages))
+  write('pull-comments.json', pullComments ?? [[]])
 
   mkdirSync(bin)
   symlinkSync(FAKE_GH, join(bin, 'gh'))
@@ -94,7 +96,9 @@ function setup({ reviews, threads, files, comments, prAuthor = 'seb', rebased = 
   }
   const sh = (args, env = {}) => spawnSync('bash', [SCRIPT, ...args], { cwd: dir, encoding: 'utf8',
     env: { ...process.env, ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_DIR: ghDir, ...env } })
-  return { dir, sh, shas, ghDir, bin }
+  const late = (args, env = {}) => spawnSync('bash', [LATE_SCRIPT, ...args], { cwd: dir, encoding: 'utf8',
+    env: { ...process.env, ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_DIR: ghDir, ...env } })
+  return { dir, sh, late, shas, ghDir, bin }
 }
 const snapshot = dir => JSON.parse(readFileSync(join(dir, '.dev-work/pr.json'), 'utf8'))
 const argsOf = out => { assert.equal(out.status, 0, out.stderr); return JSON.parse(out.stdout) }
@@ -104,7 +108,7 @@ t('the script writes pr.json and prints args with metadata only', () => {
   const out = sh(['7', 'o/r', 'seb', 'seb'])
   assert.equal(out.status, 0, out.stderr)
   const args = JSON.parse(out.stdout)
-  assert.deepEqual(Object.keys(args), ['pr', 'since', 'rounds', 'threads', 'paths', 'logins', 'reviewer', 'codex'])
+  assert.deepEqual(Object.keys(args), ['pr', 'since', 'rounds', 'threads', 'paths', 'logins', 'reviewer', 'codex', 'robustness', 'late'])
   for (const t of ['BODY-TEXT', 'CONVO-TEXT', 'DESC-TEXT', 'Round 1: full review']) assert.ok(!out.stdout.includes(t), t)
   assert.deepEqual(args.paths, { pr: '.dev-work/pr.json', design: '' })
   assert.deepEqual(args.rounds.length, 1)   // the stranger's unmarked review is in pr.json only
@@ -152,6 +156,12 @@ t('bot accounts appear in args under the login GraphQL gives them', () => {
 
 t('paths.design names the design when the skill copied one', () => {
   assert.equal(argsOf(setup({ design: 'D' }).sh(['7', 'o/r', 'seb', 'seb'])).paths.design, '.dev-work/design.md')
+})
+
+t('the snapshot reads the robustness line and defaults to production', () => {
+  assert.equal(argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb'])).robustness, 'production')
+  assert.equal(argsOf(setup({ design: '# D\n\nRobustness: personal\n' }).sh(['7', 'o/r', 'seb', 'seb'])).robustness, 'personal')
+  assert.equal(argsOf(setup({ design: 'Uses `Robustness: prototype | personal | production`.\n' }).sh(['7', 'o/r', 'seb', 'seb'])).robustness, 'production')
 })
 
 t('a gh failure exits non-zero with the error and prints nothing', () => {
@@ -212,8 +222,9 @@ t('bad arguments or a moved head exit non-zero with nothing on stdout', () => {
 
 t('the script\'s args pass review-wf\'s input check', async () => {
   const args = argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb']))
-  const { result } = await runReviewWf(args, { scout: () => null })
-  assert.equal(result.stage, 'scout')
+  // since is set, so this is a later round: no scout runs, the tracer does.
+  const { result } = await runReviewWf(args, { tracer: () => null })
+  assert.equal(result.stage, 'tracer')
 })
 
 t('pr.json has one item per line, so a thread is found by its id', () => {
@@ -266,4 +277,35 @@ t('a .dev-work symlink is refused and nothing is written through it', () => {
   const out = sh(['7', 'o/r', 'seb', 'seb'])
   assert.notEqual(out.status, 0); assert.match(out.stderr, /symlink/)
   assert.deepEqual(readdirSync(target), [])
+})
+
+t('the late-comments script prints only comments created after the time, and saves their bodies', () => {
+  const s = setup({ pullComments: [[{ id: 11, in_reply_to_id: null, user: { login: 'seb' }, body: 'LATE-BODY', created_at: at(5), html_url: 'u11' }, { id: 10, user: { login: 'seb' }, body: 'OLD', created_at: at(1), html_url: 'u10' }]] })
+  const out = s.late(['7', 'o/r', at(2)]); assert.equal(out.status, 0, out.stderr)
+  const r = JSON.parse(out.stdout)
+  assert.deepEqual(r.comments.map(c => [c.kind, c.id, c.in_reply_to, c.author]), [['review', 11, null, 'seb']])
+  assert.ok(!out.stdout.includes('LATE-BODY')); assert.match(readFileSync(join(s.dir, '.dev-work/late.json'), 'utf8'), /LATE-BODY/)
+})
+t('the late-comments script reads issue comments too, drops [bot] from logins and reads markers', () => {
+  const mark = '<!-- dev-work:review round=1 full=true verdict=needs_work auto_rounds_left=2 -->'
+  const s = setup({ comments: [[{ id: 5, user: { login: 'helper[bot]' }, body: `x\n${mark}`, created_at: at(4), html_url: 'u5' }, { id: 4, user: { login: 'seb' }, body: 'old', created_at: at(1), html_url: 'u4' }]] })
+  const r = JSON.parse(s.late(['7', 'o/r', at(2)]).stdout)
+  assert.deepEqual(r.comments, [{ kind: 'issue', id: 5, in_reply_to: null, author: 'helper', created_at: at(4), url: 'u5', mark }])
+  assert.match(r.checked_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+  assert.ok(readFileSync(join(s.dir, '.dev-work/late.json'), 'utf8').includes('"conversation"'))
+  // With nothing late, the list is empty.
+  assert.deepEqual(JSON.parse(setup({}).late(['7', 'o/r', at(9)]).stdout).comments, [])
+})
+t('the late-comments script prints nothing and fails when gh fails or an argument is wrong', () => {
+  const s = setup({})
+  const bad = s.late(['7', 'o/r', at(2)], { FAKE_GH_FAIL: '1' })
+  assert.notEqual(bad.status, 0); assert.equal(bad.stdout, ''); assert.match(bad.stderr, /HTTP 502/)
+  assert.ok(!existsSync(join(s.dir, '.dev-work/late.json')))
+  for (const a of [['7', 'o/r'], ['x', 'o/r', at(1)], ['7', 'o', at(1)], ['7', 'o/r', 'yesterday']]) {
+    const o = s.late(a); assert.notEqual(o.status, 0, a.join(' ')); assert.equal(o.stdout, '')
+  }
+})
+t('the snapshot prints the late check with the time it started reading', () => {
+  const args = argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb']))
+  assert.match(args.late.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/); assert.match(args.late.command, /\/scripts\/pr-late-comments\.sh 7 o\/r \S+Z$/)
 })

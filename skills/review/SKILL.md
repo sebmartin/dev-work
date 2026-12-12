@@ -17,6 +17,10 @@ You are the orchestrator. You do the parts that touch GitHub and the machine: ch
 - **Agents get only what the workflow gives them.** `args` is exactly what `scripts/pr-snapshot.sh` prints. Never give an agent a path into a workspace or a thread.
 - **Nothing private on the PR.** Section 5 reads everything before it is posted.
 
+## Role
+
+Before anything else, run `<plugin root>/scripts/session-role.sh review ${CLAUDE_SESSION_ID}` (the plugin root is two levels up from this skill's directory). On a non-zero exit, stop and print its message, doing nothing else. A session that already ran `/dev-work:develop` never reviews, because an agent that wrote the code must not judge it.
+
 ## The user's logins
 
 Read `dev-work/review-logins` in the Claude Code configuration directory (`$CLAUDE_CONFIG_DIR`, or `~/.claude`): one GitHub login per line, blank lines and lines starting with `#` ignored. These are the logins the workflow treats as the user's: their PRs get a submitted review and their replies count as the user's.
@@ -58,7 +62,7 @@ Read every comment in `review` (bodies, replies, summary) for anything private: 
 When `review` is not null, post it through GraphQL:
 
 1. `addPullRequestReview(pullRequestId, commitOID: review.commit)` makes a pending review. Keep its `pullRequestReview.id`.
-2. Each comment goes in with `addPullRequestReviewThread` (`pullRequestReviewId` set to the id from step 1, `path`, `line`, `side: RIGHT`; `subjectType: FILE` when `line` is 0). A comment GitHub rejects for its line is retried file-level on the same path.
+2. Each comment goes in with `addPullRequestReviewThread` (`pullRequestReviewId` set to the id from step 1, `path`, `line`, `side: RIGHT`; `subjectType: FILE` when `line` is 0). A comment with `start_line` adds `startLine` (its value) and `startSide: RIGHT`. A comment GitHub rejects for its line is retried file-level on the same path, except one with `polish: true`: that one is dropped, never retried file-level.
 3. Each reply goes in with `addPullRequestReviewThreadReply` on its thread, with `pullRequestReviewId` set to the id from step 1. Never leave `pullRequestReviewId` out of either call: without it the comment is posted on its own, outside the pending review.
 4. On `event: COMMENT`: `submitPullRequestReview(event: COMMENT, body)`, then `resolveReviewThread` for each of `resolve` and `unresolveReviewThread` for each of `unresolve`.
 5. On `event: PENDING`: `updatePullRequestReview(body)` and leave it pending for the user to read and submit.

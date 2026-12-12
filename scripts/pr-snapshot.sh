@@ -66,6 +66,10 @@ json_str() {
 # The last dev-work marker in a body, or null.
 MARK='([(.body // "") | scan("<!-- dev-work:(?:review|develop) [^>]*-->")] | last)'
 
+# The time before the first read: review-wf's last step fetches the comments made after it.
+late_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 call view pr view "$number" --repo "$repo" \
   --json number,url,title,body,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,state \
   --jq '"raw\t\(tojson)", "head\t\(.headRefOid)", "base\t\(.baseRefOid)", "author\t\(.author.login | if type == "string" then sub("^app/"; "") else null end | tojson)"'
@@ -138,6 +142,11 @@ fi
 
 design=''
 if [ -f .dev-work/design.md ]; then design='.dev-work/design.md'; fi
+# The design's robustness level, the same rule as robustnessOf in the workflows: only a line of its own sets it, so
+# prose or backticks that quote the line never do. With no design, or no such line, it is production.
+robustness=$({ grep -m1 -oE '^Robustness:[[:space:]]*(prototype|personal|production)[[:space:]]*$' .dev-work/design.md 2>/dev/null || true; } \
+  | sed -E 's/^Robustness:[[:space:]]*([a-z]+).*/\1/')
+robustness=${robustness:-production}
 logins_json=$(printf ',"%s"' "${logins[@]}")
 
 {
@@ -152,5 +161,7 @@ mv "$work/pr.json" .dev-work/pr.json
 
 printf '{"pr":{"head":"%s","base":"%s","files":[%s],"author":%s},"since":%s,"rounds":[%s],"threads":[%s],' \
   "$head" "$base" "$(joined meta files)" "$(tagged author view)" "$since" "$(joined meta reviews)" "$(joined meta threads)"
-printf '"paths":{"pr":".dev-work/pr.json","design":"%s"},"logins":[%s],"reviewer":"%s","codex":%s}\n' \
-  "$design" "${logins_json#,}" "$reviewer" "$codex"
+printf '"paths":{"pr":".dev-work/pr.json","design":"%s"},"logins":[%s],"reviewer":"%s","codex":%s,"robustness":"%s",' \
+  "$design" "${logins_json#,}" "$reviewer" "$codex" "$robustness"
+late_command="$here/pr-late-comments.sh $number $repo $late_at"
+printf '"late":{"at":"%s","command":%s}}\n' "$late_at" "$(json_str "$late_command")"

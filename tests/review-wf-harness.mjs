@@ -7,14 +7,16 @@ export const SCRIPT = readFileSync(new URL('../workflows/review-wf.js', import.m
   .replace(/^export const meta/m, 'const meta')
 
 // What each agent returns, by label, unless a test overrides it. Later tasks add to these.
-export const empty = { findings: [], refuted: [], covered: [], human_replies: [], note: '' }
+export const empty = { findings: [], polish: [], refuted: [], covered: [], human_replies: [], note: '' }
 export const defaults = {
-  scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['correctness', 'quality'], full_pass: false, reason: '' }),
+  scout: () => ({ surfaces: [{ file: 'a.js', tags: ['persistence'] }], lenses: ['correctness', 'quality'] }),
   lens: () => ({ findings: [] }),
   consolidator: () => empty,
   codex: () => ({ exit_code: 0, output: JSON.stringify({ findings: [] }), stderr: '' }),
-  verifier: () => ({ threads: [] }),
-  'fix-review': () => ({ findings: [] }),
+  verifier: () => ({ threads: [], findings: [] }),
+  'late-check': () => ({ exit_code: 0, output: JSON.stringify({ checked_at: '2026-01-01T09:00:00Z', comments: [] }), stderr: '' }),
+  late: () => ({ drop: [], replies: [] }),
+  tracer: () => ({ findings: [], does_more: false, reason: '', account: 'traced nothing' }),
 }
 const kind = label => (label.startsWith('lens-') ? 'lens' : label)
 

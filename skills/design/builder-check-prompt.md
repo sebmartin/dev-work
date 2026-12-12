@@ -20,5 +20,14 @@ Rank them by importance.
 Skip anything the document explicitly leaves to the builder, and anything
 you could reasonably decide yourself. Skip nitpicks about wording.
 
+For each rule in the document that judges something (a check, a detector,
+a validator, a skip list), also report:
+- an input the rule would wrongly pass, and what that lets through
+- an input the rule would wrongly fail, and what that blocks
+- whether two of the rules together could defeat an anti-goal in the document
+
+Report these in the same ranked list. If the document has no rule that
+judges something, say so.
+
 If nothing important is left, say "nothing important left".
 ```
