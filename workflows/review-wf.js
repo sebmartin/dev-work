@@ -632,7 +632,8 @@ const applyAnswers = answers => {
     }
     // A raised thread is not verified: any answer from the author's side settles it, and only a reply that moves
     // severity or likelihood changes its disposition. The verifier's push back or request for a person is not posted.
-    if (opener(t) === 'review' && t.disposition === 'raised' && ['push_back', 'needs_person', 'still_wrong'].includes(action) && !movedValues(t, v)) {
+    // A user's own answer (basis user) is never rewritten: "fix it" stays a still_wrong for develop to act on.
+    if (opener(t) === 'review' && t.disposition === 'raised' && !(v && v.basis === 'user') && ['push_back', 'needs_person', 'still_wrong'].includes(action) && !movedValues(t, v)) {
       if (repliedAfterReviewer(t)) {
         v = { ...v, action: 'resolve', basis: 'answer', evidence: '', reply: 'This was raised, not blocking. The author has answered it, so it is settled here.' }
         given.set(t.id, v)

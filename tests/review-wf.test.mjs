@@ -1099,6 +1099,13 @@ test('a raised thread settles on the author\'s answer and is never pushed back o
   const moved = await run(a, { verifier: () => ({ threads: [{ ...v('T1', 'push_back', 'decline', '', 'It loses data.'), severity: 'high', why_changed: 'the log holds secrets' }], findings: [] }) })
   assert.match(moved.result.review.replies[0].body, /disposition=blocked/)
 })
+test('the user\'s "fix it" in a raised thread stays a still_wrong and is never settled over', async () => {
+  const raised = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2 }])
+  const a = { ...pr1, rounds: [review(1, { full: true })], since: sha('a'), threads: [raised] }
+  const { result } = await run(a, { verifier: () => ({ threads: [v('T1', 'still_wrong', 'user', 'a.js:3', 'Fix it as asked.')], findings: [] }) })
+  assert.match(result.review.replies[0].body, /^\*\*Still open:\*\*/); assert.match(result.review.replies[0].body, /reply=still_open/)
+  assert.doesNotMatch(result.review.replies[0].body, /Settled|reply=settled/); assert.ok(!result.review.resolve.includes('T1'))
+})
 test('a raised thread parked by an earlier version is not listed under Needs you', async () => {
   const t = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2, mark: rp(2, 'needs_person') }])
   const { result } = await run({ ...pr1, rounds: [review(1, { full: true }), review(2, { at: 2 })], since: sha('a'), threads: [t] }, { verifier: () => ({ threads: [], findings: [] }) })
