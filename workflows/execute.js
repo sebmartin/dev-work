@@ -230,9 +230,14 @@ const RP = A.replan || null
 const replanHeadOk = !!RP && /^[0-9a-f]{40}$/.test(RP.head || '')
 if (RP) {
   rule(...(RP.rulings || []).map(x => `Before the re-plan: ${x}`))
-  backlog.push(...(RP.backlog || []).map(x => `before the re-plan: ${x}`))
+  // A run saved by an earlier version holds other fields instead: those still open when it paused, and the things
+  // it left for later. They are read into the current ones, so the planner sees them too.
+  const strs = x => (Array.isArray(x) ? x : []).map(y => (typeof y === 'string' ? y : JSON.stringify(y)))
+  RP.open_findings = [...strs(RP.open_findings), ...strs(RP.parked), ...strs(RP.surfaced)]
+  RP.backlog = [...strs(RP.backlog), ...strs(RP.deferred), ...strs(RP.declined), ...strs(RP.follow_ups)]
+  backlog.push(...RP.backlog.map(x => `before the re-plan: ${x}`))
   rerouted.push(...(RP.rerouted || []).map(x => `before the re-plan: ${x}`))
-  openBefore.push(...(RP.open_findings || []).map(x => `before the re-plan: ${x}`))
+  openBefore.push(...RP.open_findings.map(x => `before the re-plan: ${x}`))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
 // A task counts as kept only if the earlier run's outcomes show the task it names in `from` built and reviewed
@@ -1094,10 +1099,10 @@ for (const t of plan.tasks) {
 
   // What the reviewer couldn't verify is checked against the code; each gap it confirms is a completeness finding
   if (review.cannot_verify.length) {
-    const c = await ag(`Task ${n} of a plan, commits ${base}..${head} on this branch. The task:\n\n${t.text}\n\nThe task reviewer could not verify these requirements from the diff alone. Check each in the code, read only, and return each one that is a real gap, with file:line evidence; leave out the ones the code satisfies.\n${review.cannot_verify.join('\n')}`,
-      { label: `verify-${n}`, phase: 'Tasks', model: 'sonnet', effort: 'medium', schema: obj({ gaps: arr(str) }) })
+    const c = await ag(`Task ${n} of a plan, commits ${base}..${head} on this branch. The task:\n\n${t.text}\n\nThe task reviewer could not verify these requirements from the diff alone. Check each in the code, read only, and return each one that is a real gap as a finding with file:line evidence; leave out the ones the code satisfies. Give each finding an id T${n}-G1, T${n}-G2 and so on, its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens).\n\n${FINDING_GUIDE}\n\n${review.cannot_verify.join('\n')}`,
+      { label: `verify-${n}`, phase: 'Tasks', model: 'sonnet', effort: 'medium', schema: obj({ gaps: arr(FINDING) }) })
     if (!c) return result('failed', { stage: `verify ${n}` })
-    const gaps = routeFindings(c.gaps.map((g, i) => ({ id: `T${n}-G${i + 1}`, kind: 'completeness', severity: 'medium', likelihood: 'likely', text: g, case: 'the requirement as the task states it' })), `T${n}`)
+    const gaps = routeFindings(c.gaps, `T${n}`)
     open = open.concat(gaps.blocked); raised = raised.concat(gaps.raised)
     current.open = open.concat(raised); setOpen(`T${n}`, current.open)
   }

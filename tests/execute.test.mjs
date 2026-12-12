@@ -456,7 +456,7 @@ test('a review round re-routes an accepted dispute and writes it up', async () =
   assert.equal(result.status, 'done'); assert.match(result.rerouted[0], /round 1 PR1-1/); assert.equal(result.outcome['PR1-1'], 'reply')
   assert.equal('held' in result, false)
 })
-test('no breaker, park, carry or surface remains', () => { assert.doesNotMatch(SCRIPT, /breaker|'park'|'carry'|'surface'|surfaced|parked/) })
+test('no breaker, park, carry or surface remains', () => { assert.doesNotMatch(SCRIPT.split('\n').filter(l => !/RP\.(parked|surfaced)/.test(l)).join('\n'), /breaker|'park'|'carry'|'surface'|surfaced|parked/) })
 test('parked, surfaced and carried are not in the result', async () => {
   const { result } = await run(start)
   for (const k of ['parked', 'surfaced', 'carried']) assert.ok(!(k in result), k)
@@ -705,7 +705,7 @@ test('implementers are told never to open a pull request', async () => {
   const { prompt } = await run(start); assert.match(prompt('implement-1'), /Never open a pull request/)
 })
 test('a gap the verifier confirms becomes a blocked completeness finding', async () => {
-  const { prompt } = await run(start, { 'review-1': () => ({ ...defaultsReview(), cannot_verify: ['flag is read'] }), 'verify-1': () => ({ gaps: ['cli.js:9 never reads the flag'] }) })
+  const { prompt } = await run(start, { 'review-1': () => ({ ...defaultsReview(), cannot_verify: ['flag is read'] }), 'verify-1': () => ({ gaps: [F({ id: 'T1-G1', kind: 'completeness', severity: 'medium', likelihood: 'likely', text: 'cli.js:9 never reads the flag', case: 'the requirement as the task states it' })] }) })
   assert.match(prompt('task-1-fix-r1'), /- T1-G1 \(blocked · completeness · medium, likely\): cli\.js:9 never reads the flag Case: the requirement as the task states it/)
 })
 test('a raised finding from a re-review is given to one more implementer call, not re-reviewed', async () => {
@@ -768,4 +768,17 @@ test('findings the arbiter re-routed before a pause carry across a re-plan into 
   const { result, prompt } = await run(args, { plan: replanned })
   assert.match(prompt('write-up'), /before the re-plan: round 1 T1-1 .*Builder: B\. Arbiter: A\./)
   assert.match(result.rerouted.join('\n'), /before the re-plan: round 1 T1-1/)
+})
+
+test('a re-plan of a run saved before dispositions reads its parked, surfaced, deferred, declined and follow_ups fields', async () => {
+  const old = { source: 'paused', plan: 'OLD-PLAN', tasks: [], rulings: [], parked: ['OLD-PARKED'], surfaced: ['OLD-SURFACED'], deferred: ['OLD-DEFERRED'], declined: ['OLD-DECLINED'], follow_ups: ['OLD-FOLLOW'], decision: 'D', head: sha('d') }
+  const { prompt } = await run({ ...start, replan: old }, { plan: replanned })
+  for (const x of ['Open when the run ended:\n- OLD-PARKED\n- OLD-SURFACED', 'Backlog:\n- OLD-DEFERRED\n- OLD-DECLINED\n- OLD-FOLLOW']) assert.ok(prompt('plan').includes(x), x)
+})
+test('a gap the verifier confirms is routed from the values it judged, at the design\'s level', async () => {
+  const one = { 'review-1': () => ({ ...defaultsReview(), cannot_verify: ['odd input handled'] }) }
+  const gap = over => ({ 'verify-1': () => ({ gaps: [F({ id: 'T1-G1', kind: 'completeness', severity: 'low', likelihood: 'remote', text: 'cli.js:9 odd input', case: 'c', ...over })] }) })
+  const proto = await run({ ...start, design: 'Robustness: prototype\n\nD' }, { ...one, ...gap({}) })
+  assert.ok(!proto.calls.some(c => c.label === 'task-1-fix-r1'))
+  assert.match(proto.prompt('verify-1'), /never a fix/)
 })

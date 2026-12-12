@@ -756,10 +756,14 @@ test('args are checked field by field before any agent runs', async () => {
   for (const args of bad) { const { result, calls } = await run(args); assert.equal(result.stage, 'inputs'); assert.equal(calls.length, 0) }
   assert.notEqual((await run({ ...pr1, paths: { pr: '.dev-work/pr.json', design: '' } }, { scout: () => null })).result.stage, 'inputs')
 })
-test('a thread with an old severity marker and no disposition counts as blocked', async () => {
-  const old = thread('T1', '<!-- dev-work:review round=1 severity=cleanup -->')
-  const { result } = await run({ ...pr1, rounds: [review(1)], since: sha('a'), threads: [old] }, { verifier: () => ({ threads: [], findings: [] }) })
-  assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
+test('a thread with an old blocker or robustness marker counts as blocked, and an old cleanup one as raised', async () => {
+  const args = m => ({ ...pr1, rounds: [review(1)], since: sha('a'), threads: [thread('T1', `<!-- dev-work:review round=1 severity=${m} -->`)] })
+  for (const m of ['blocker', 'robustness']) {
+    const { result } = await run(args(m), { verifier: () => ({ threads: [], findings: [] }) })
+    assert.equal(result.open.blocked, 1); assert.equal(result.verdict, 'needs_work')
+  }
+  const { result } = await run(args('cleanup'), { verifier: () => ({ threads: [], findings: [] }) })
+  assert.deepEqual(result.open, { blocked: 0, raised: 1 }); assert.equal(result.verdict, 'ready_to_merge')
 })
 test('a reviewer reply\'s state comes from its reply field', async () => {
   const settled = thread('T1', rv(1), [{ author: 'seb', mark: rp(2, 'settled'), at: 3 }])
@@ -999,11 +1003,14 @@ test('a late user thread counts as blocked, a late reply folds into the reviewer
   assert.ok(calls.some(c => c.label === 'late')); assert.equal(result.verdict, 'needs_work')
   assert.match(result.review.body, /https:\/\/x\/late1/); assert.match(result.review.body, new RegExp(`checked=${iso(9)} -->`))
 })
-test('the late agent runs only when a comment came in, and can drop a finding a comment makes moot', async () => {
+test('the late agent runs only when a comment came in, and never drops a finding, whoever commented', async () => {
   const none = await run(pr1); assert.ok(!none.calls.some(c => c.label === 'late'))
-  const late = { checked_at: iso(9), comments: [{ kind: 'issue', id: 2, in_reply_to: null, author: 'stranger', created_at: iso(8), url: 'u', mark: null }] }
-  const { result } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'high', likelihood: 'likely' })] }), 'late-check': () => ({ exit_code: 0, output: JSON.stringify(late), stderr: '' }), late: () => ({ drop: ['N1'], replies: [] }) })
-  assert.equal(result.review.comments.length, 0); assert.equal(result.verdict, 'ready_to_merge')
+  for (const author of ['stranger', 'seb']) {
+    const late = { checked_at: iso(9), comments: [{ kind: 'issue', id: 2, in_reply_to: null, author, created_at: iso(8), url: 'u', mark: null }] }
+    const { result, calls } = await run(pr1, { consolidator: () => ({ ...empty, findings: [f({ severity: 'high', likelihood: 'likely' })] }), 'late-check': () => ({ exit_code: 0, output: JSON.stringify(late), stderr: '' }), late: () => ({ drop: ['N1'], replies: [] }) })
+    assert.equal(result.review.comments.length, 1); assert.equal(result.verdict, 'needs_work')
+    assert.doesNotMatch(calls.find(c => c.label === 'late').prompt, /N1|drop/)
+  }
 })
 test('a late check that fails still posts the round and records the snapshot time', async () => {
   for (const bad of [null, { exit_code: 1, output: '', stderr: 'HTTP 502' }, { exit_code: 0, output: 'not json', stderr: '' }]) {
@@ -1027,7 +1034,8 @@ test('a late reply is folded into the reviewer\'s answer in that thread, keeping
   const verdict = { threads: [{ id: 'T1', action: 'resolve', basis: 'fix', evidence: 'a.js:3', reply: 'Fixed.', severity: '', likelihood: '', why_changed: '' }], findings: [] }
   const folded = await run(withOpen, { ...lateOut(lateReply), verifier: () => verdict, late: () => ({ drop: [], replies: [{ thread: 'T1', body: 'Fixed, and seb agreed.' }, { thread: 'nope', body: 'x' }] }) })
   const reply = folded.result.review.replies.filter(r => r.thread === 'T1')
-  assert.equal(reply.length, 1); assert.match(reply[0].body, /Fixed, and seb agreed\./); assert.match(reply[0].body, /reply=settled/); assert.ok(!reply[0].body.includes('Fixed.\n'))
+  assert.equal(reply.length, 1); assert.match(reply[0].body, /Fixed, and seb agreed\./); assert.match(reply[0].body, /reply=still_open folded=1/); assert.ok(!reply[0].body.includes('Fixed.\n'))
+  assert.match(reply[0].body, /^\*\*Still open:\*\* Fixed, and seb agreed\./); assert.deepEqual(folded.result.review.resolve, []); assert.equal(folded.result.verdict, 'needs_work')
   assert.equal(folded.result.review.replies.some(r => r.thread === 'nope'), false)
   const added = await run(withOpen, { ...lateOut(lateReply), late: () => ({ drop: [], replies: [{ thread: 'T1', body: 'A new word.' }] }) })
   assert.ok(added.result.review.replies.some(r => r.thread === 'T1' && /A new word\./.test(r.body) && /dev-work:review round=2/.test(r.body)))
@@ -1066,4 +1074,37 @@ test('a user\'s reply made during a round and folded into the reviewer\'s answer
   assert.match(settle.result.review.replies[0].body, /reply=settled/)
   const plain = { ...next, threads: [thread('T1', rv(1), [{ author: 'seb', at: 0.6, mark: dv(1) }, { author: 'seb', at: 2, mark: null }, { author: 'seb', at: 3, mark: rp(2, 'still_open') }])] }
   assert.equal((await run(plain, { verifier: () => ({ threads: [v('T1', 'resolve', 'user', '', 'x')] }) })).result.review.replies.length, 0)
+})
+
+test('a user\'s objection made during the round keeps a settled thread open and unresolved, even when the late agent says nothing', async () => {
+  const verdict = { threads: [{ id: 'T1', action: 'resolve', basis: 'fix', evidence: 'a.js:3', reply: 'Fixed.', severity: '', likelihood: '', why_changed: '' }], findings: [] }
+  const r = await run(withOpen, { ...lateOut(lateReply), verifier: () => verdict, late: () => ({ replies: [] }) })
+  const body = r.result.review.replies.find(x => x.thread === 'T1').body
+  assert.match(body, /^\*\*Still open:\*\* Fixed\. \(a\.js:3\)/); assert.match(body, /reply=still_open folded=1 -->$/)
+  assert.deepEqual(r.result.review.resolve, []); assert.equal(r.result.verdict, 'needs_work'); assert.deepEqual(r.result.open, { blocked: 1, raised: 0 })
+  // A comment from someone who is not the user leaves the settled reply alone.
+  const other = { checked_at: iso(9), comments: [{ ...lateReply.comments[0], author: 'stranger' }] }
+  const o = await run(withOpen, { ...lateOut(other), verifier: () => verdict, late: () => ({ replies: [] }) })
+  assert.deepEqual(o.result.review.resolve, ['T1']); assert.match(o.result.review.replies[0].body, /reply=settled/)
+})
+test('a raised thread settles on the author\'s answer and is never pushed back on or escalated', async () => {
+  const raised = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2, mark: dv(1) }])
+  const a = { ...pr1, rounds: [review(1, { full: true })], since: sha('a'), threads: [raised] }
+  for (const action of ['push_back', 'needs_person', 'still_wrong']) {
+    const { result } = await run(a, { verifier: () => ({ threads: [v('T1', action, 'decline', '', 'I disagree.')], findings: [] }) })
+    assert.deepEqual(result.needs_human, []); assert.equal(result.verdict, 'ready_to_merge')
+    assert.match(result.review.replies[0].body, /^\*\*✅ Settled:\*\*/); assert.match(result.review.replies[0].body, /reply=settled/); assert.doesNotMatch(result.review.replies[0].body, /I disagree/)
+  }
+  // New facts that move its values reopen it.
+  const moved = await run(a, { verifier: () => ({ threads: [{ ...v('T1', 'push_back', 'decline', '', 'It loses data.'), severity: 'high', why_changed: 'the log holds secrets' }], findings: [] }) })
+  assert.match(moved.result.review.replies[0].body, /disposition=blocked/)
+})
+test('a raised thread parked by an earlier version is not listed under Needs you', async () => {
+  const t = thread('T1', '<!-- dev-work:review round=1 disposition=raised kind=maintainability severity=low likelihood=likely -->', [{ author: 'seb', at: 2, mark: rp(2, 'needs_person') }])
+  const { result } = await run({ ...pr1, rounds: [review(1, { full: true }), review(2, { at: 2 })], since: sha('a'), threads: [t] }, { verifier: () => ({ threads: [], findings: [] }) })
+  assert.deepEqual(result.needs_human, [])
+})
+test('a raw finding the consolidator leaves out that routes to backlog is kept in the run\'s record', async () => {
+  const { result } = await run({ ...pr1, robustness: 'personal' }, { lens: () => ({ findings: [rawF({ severity: 'low', likelihood: 'plausible', headline: 'SKIPLIST' })] }), consolidator: () => ({ ...empty }) })
+  assert.ok(result.record.dropped.some(d => /SKIPLIST/.test(d.headline) && /left out by the consolidator/.test(d.reason)))
 })
