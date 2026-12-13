@@ -646,10 +646,20 @@ test('a review round reports its comments by outcome and whether the description
   const { result } = await run(two, { [key('Revision 1', 'write-up')]: () => ({ replies: [], pr_body: 'NEW' }) })
   assert.equal(result.report, '- Review round 1: ddddddd..ccccccc. Threads: 2 changed\n- Description: updated')
 })
-test('a paused build reports the task it stopped at out of the plan\'s tasks', async () => {
+test('a paused build reports the build step it stopped at out of the steps built', async () => {
   const { result } = await run(start, { [key(S2, 'implement')]: blocked,
     [key(S2, 'rule a1')]: () => ({ answer: '', escalate: false, rulings: ['Ruling: R2; why: w; cost if wrong: c'], question: asking }) })
-  assert.equal(result.report, '- Build paused at task 2 of 2, eeeeeee..bbbbbbb')
+  assert.equal(result.report, '- Build paused at build step 2 of 2, eeeeeee..bbbbbbb')
+})
+test('a paused re-plan counts only the steps it builds', async () => {
+  const { result } = await run(replanArgs, { plan: replanned, [key(RS2, 'implement')]: blocked,
+    [key(RS2, 'rule a1')]: () => ({ answer: '', escalate: false, rulings: [], question: asking }) })
+  assert.match(result.report, /^- Build paused at build step 2 of 2, /)
+  assert.equal(result.at, 'task 3')
+})
+test('a pause at pre-flight keeps its wording', async () => {
+  const { result } = await run(start, { 'pre-flight': () => ({ scan: [], task_models: [], rulings: [], question: asking }) })
+  assert.match(result.report, /^- Build paused at pre-flight, /)
 })
 test('a paused review round does not repeat its round in the report', async () => {
   const rd = { ...round1, feedback: [{ id: 'PR2-1', text: 'rename x' }], round: 2 }

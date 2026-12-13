@@ -308,9 +308,11 @@ const reportOf = r => {
   const list = parts => parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ')
   if (r.status === 'paused') {
     const m = /^task (\d+)$/.exec(r.at || '')
+    // The build step is the task's place among the steps this run builds, so the line agrees with the progress headings.
+    const step = m ? steps.findIndex(t => t.n === Number(m[1])) : -1
     // A review round's `at` repeats the round ("round 2"): drop it from the line.
     const rest = review ? String(r.at || '').replace(new RegExp(`^round ${R}\\b\\s*`), '') : null
-    const where = m ? ` at task ${m[1]} of ${counted.length}` : review ? (rest ? ` at the ${rest}` : '') : ` at ${r.at}`
+    const where = step >= 0 ? ` at build step ${step + 1} of ${steps.length}` : review ? (rest ? ` at the ${rest}` : '') : ` at ${r.at}`
     return `- ${prefix} paused${where}, ${range}`
   }
   if (r.status === 'failed') return `- ${prefix} failed at ${r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
