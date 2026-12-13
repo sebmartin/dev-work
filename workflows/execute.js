@@ -5,16 +5,16 @@ export const meta = {
   phases: [{ title: 'Plan' }, { title: 'Final review' }, { title: 'Write-up' }],
 }
 
-// args: { design, inputs, pr_template, base, feedback?, round?, pr?, head?, replan? }
+// args: { design, inputs, pr_template, base, feedback?, revision?, pr?, head?, replan? }
 //   design       the design's text, verbatim
 //   inputs       [{ name, description }] for files the session staged in .dev-work/inputs/
 //   pr_template  the PR template's text
 //   base         the commit the branch starts from (40 hex)
-//   feedback     for a review round: [{ id, disposition: 'blocked'|'raised'|'edit'|'polish', text, path?, start_line?, line?,
+//   feedback     for a revision: [{ id, disposition: 'blocked'|'raised'|'edit'|'polish', text, path?, start_line?, line?,
 //                replacement? }], the reviewer's findings and the user's clear edits; develop answers discussion itself.
 //                A polish item with no start_line is the single line `line`.
-//   round, pr    the round number and the PR's current description
-//   head         for a review round: the branch's commit id before the round
+//   revision, pr the revision number and the PR's current description
+//   head         for a revision: the branch's commit id before the revision
 //   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog, rerouted,
 //                open_findings, decision, head }. source is 'paused' or 'failed' when the earlier run's
 //                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog
@@ -137,7 +137,7 @@ const closed = rr => new Set(rr.results.filter(r => r.addressed && (r.evidence |
 const QUESTION = obj({ question: str, reason: { type: 'string', enum: ['expensive to reverse', 'scope creep'] }, why: str, if_guessed: str, options: arr(str), recommendation: str })
 const RULINGS = { rulings: arr(str), question: QUESTION }
 // The invisible line /dev-work:review reads to tell develop's replies from a person's.
-const DEV_MARK = (r, status, answer) => `<!-- dev-work:develop round=${r} status=${status} answer=${answer} -->`
+const DEV_MARK = (r, status, answer) => `<!-- dev-work:develop revision=${r} status=${status} answer=${answer} -->`
 // Whether a polish commit's `git diff -U0` stays inside the accepted suggestions: every file is an accepted suggestion's
 // path, every hunk's old range lies inside the lines of one accepted suggestion on that path, and every line the hunk
 // adds is a line of that suggestion's replacement. A pure insertion (old count 0) sits after old line a, so it may
@@ -195,7 +195,7 @@ const ASKING = `Return a question for the user only when a wrong guess would be 
 
 // Added to every PR description the workflow writes, so it's always there whatever the template.
 const FOOTER = '\n\n---\nWritten by agents with [dev-work](https://github.com/sebmartin/dev-work).'
-// A review round is given the PR's current description, which already ends with the footer; strip any before adding one.
+// A revision is given the PR's current description, which already ends with the footer; strip any before adding one.
 // Tolerant of CRLF (a description edited on GitHub comes back with \r\n), a changed link or a missing period.
 const FOOTER_RE = /\n*-{3,}[ \t]*\n[ \t]*Written by agents with \[dev-work\]\([^)]*\)\.?[ \t]*/g
 const withFooter = body => body.replace(/\r\n/g, '\n').replace(FOOTER_RE, '').trimEnd() + FOOTER
@@ -271,7 +271,7 @@ const partlyBuilt = t => Number.isInteger(t.from) && firstClaim(t) && (RP.tasks 
 const why = t => `${t.reason || 'no reason given'}${demoted(t) ? `; marked kept, but ${demotedBecause(t)}, so it is built` : ''}`
 const skipped = t => ['kept', 'dropped'].includes(disposition(t))
 
-// The run's state, kept where result() can reach it from any ending, including a review round that never plans.
+// The run's state, kept where result() can reach it from any ending, including a revision that never plans.
 let plan = null, planText = ''
 let steps = []                // the plan tasks this run builds, in plan order
 const entries = []            // outcomes of the tasks finished so far
@@ -289,7 +289,7 @@ const replanCounts = () => Object.fromEntries(DISPOSITIONS.map(d => [d, plan.tas
 const result = (status, extra = {}) => {
   // The task in hand has not passed review: the findings still open on it go into the failed result.
   const tasks = outcomes()
-  // Whatever is open in the running phase (task, final review or review round) is recorded on any failure or pause.
+  // Whatever is open in the running phase (task, final review or revision) is recorded on any failure or pause.
   if (openNow && (status === 'failed' || status === 'paused')) recordOpen(openNow.prefix, openNow.items, status)
   openNow = null
   const open = status === 'failed' || status === 'paused' ? [...openBefore, ...open_findings] : open_findings
@@ -301,21 +301,21 @@ const result = (status, extra = {}) => {
 const reportOf = r => {
   const short = x => String(x || '').slice(0, 7)
   const review = !!A.feedback
-  const R = A.round || 1
+  const R = A.revision || 1
   const range = `${short(review ? A.head || A.base : A.base)}..${short(r.final_head || r.head)}`
-  const prefix = review ? `Review round ${R}` : 'Build'
+  const prefix = review ? `Revision ${R}` : 'Build'
   const counted = (r.tasks || []).filter(t => t.state !== 'dropped')
   const list = parts => parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ')
   if (r.status === 'paused') {
     const m = /^task (\d+)$/.exec(r.at || '')
     // The build step is the task's place among the steps this run builds, so the line agrees with the progress headings.
     const step = m ? steps.findIndex(t => t.n === Number(m[1])) : -1
-    // A review round's `at` repeats the round ("round 2"): drop it from the line.
-    const rest = review ? String(r.at || '').replace(new RegExp(`^round ${R}\\b\\s*`), '') : null
+    // A revision's `at` repeats the revision ("revision 2"): drop it from the line.
+    const rest = review ? String(r.at || '').replace(new RegExp(`^revision ${R}\\b\\s*`), '') : null
     const where = step >= 0 ? ` at build step ${step + 1} of ${steps.length}` : review ? (rest ? ` at the ${rest}` : '') : ` at ${r.at}`
     return `- ${prefix} paused${where}, ${range}`
   }
-  if (r.status === 'failed') return `- ${prefix} failed at ${r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
+  if (r.status === 'failed') return `- ${prefix} failed at ${review ? String(r.stage || '').replace(new RegExp(`^${prefix},\\s*`), '') : r.stage}, ${range}${r.error ? `: ${r.error}` : ''}`
   const lines = []
   if (review) {
     const outs = Object.values(r.outcome || {})
@@ -620,7 +620,7 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
     head = branchHead = fix.head_sha
     reports.push(`Fix round ${round}:\n${fix.report}`)
     show()
-    // A review round's fixer answers each item: one answered with a reply or a question leaves the loop, and an
+    // A revision's fixer answers each item: one answered with a reply or a question leaves the loop, and an
     // item it does not mention counts as a change. Only changes are re-reviewed.
     if (answers) {
       const said = new Map((fix.items || []).map(i => [i.id, i]))
@@ -758,7 +758,7 @@ const arbiterQuestion = held => {
 const main = async () => {
 // ---------- Review feedback: polish, then fix rounds on the threads, then the replies ----------
 if (A.feedback) {
-  const R = A.round || 1
+  const R = A.revision || 1
   enter(`Revision ${R}`)
   branchHead = A.head || A.base
   const items = A.feedback.map((f, i) => ({ ...f, id: f.id || `PR${R}-${i + 1}`, disposition: f.disposition || 'blocked' }))
@@ -768,7 +768,7 @@ if (A.feedback) {
   // failing test first, and not re-reviewed.
   const raisedNow = items.filter(f => f.disposition === 'raised' || f.disposition === 'edit')
   const feedbackIds = new Set(items.map(f => f.id))
-  const task = `Review round ${R} on the pull request for this branch. The design:\n\n${A.design}\n\nThe pull request's description:\n\n${A.pr || '(none)'}`
+  const task = `Revision ${R} on the pull request for this branch. The design:\n\n${A.design}\n\nThe pull request's description:\n\n${A.pr || '(none)'}`
   const outcome = {}, answers = {}, replies = []
   let head = A.head, polishState = '', polishPassed = true, decisions = new Map()
 
@@ -810,7 +810,7 @@ ${ranges.map(r => `   - ${r.id}: ${r.to < r.from ? 'no lines (return an empty st
 
   let open = blocked.map(f => ({ id: f.id, disposition: 'blocked', text: f.text }))
   const loop = await fixLoop({
-    open, raised: raisedNow.map(f => ({ id: f.id, disposition: f.disposition, text: f.text })), head, model: 'sonnet', task, idPrefix: `PR${R}-`, prefix: `round ${R}`, answers, feedbackIds,
+    open, raised: raisedNow.map(f => ({ id: f.id, disposition: f.disposition, text: f.text })), head, model: 'sonnet', task, idPrefix: `PR${R}-`, prefix: `revision ${R}`, answers, feedbackIds,
     fixPrompt: (round, reports, items, extra) => `These are open threads on the pull request for this branch. Answer each with one of three things: a change, a reply that changes nothing and gives the reason, or a question. ${round <= 3 ? `Fix round ${round} of ${CAP}.` : `Earlier attempts are below; you own the remaining items now.`}
 
 ## The Design
@@ -847,20 +847,20 @@ If an item is wrong or would contradict the design, don't change code for it: an
 
 Return in items one entry for every thread above: its id, its answer (change, reply or question) and a reason of a sentence or two. In report, per item: what changed, or why nothing should change, with evidence; the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish, whether or not you committed.`,
     onRound: () => {},
-    track: o => setOpen(`round ${R}`, o),
+    track: o => setOpen(`revision ${R}`, o),
   })
   if (loop.failed) return fail(loop.failed)
-  const rx = await fixRaised(loop, raisedPrompt(`The re-review of review round ${R} on the pull request for this branch found these.`))
+  const rx = await fixRaised(loop, raisedPrompt(`The re-review of revision ${R} on the pull request for this branch found these.`))
   if (rx.failed) return fail(rx.failed)
   if (rx.head) loop.head = rx.head
-  setOpen(`round ${R}`, loop.open)
+  setOpen(`revision ${R}`, loop.open)
   for (const f of items) if (f.disposition !== 'polish' && !loop.open.find(o => o.id === f.id)) outcome[f.id] = (answers[f.id] || { answer: 'change' }).answer
   if (loop.open.length) {
-    const r = await arbitrate({ open: loop.open, reports: loop.reports, prefix: `round ${R}` })
+    const r = await arbitrate({ open: loop.open, reports: loop.reports, prefix: `revision ${R}` })
     if (r.failed) return fail(r.failed)
-    if (r.held.length) { setOpen(`round ${R}`, r.held); return pause(arbiterQuestion(r.held), `round ${R}`, { round: R, feedback: A.feedback, held: r.held }) }
+    if (r.held.length) { setOpen(`revision ${R}`, r.held); return pause(arbiterQuestion(r.held), `revision ${R}`, { revision: R, feedback: A.feedback, held: r.held }) }
     setOpen()
-    for (const f of loop.open) { outcome[f.id] = 'reply'; answers[f.id] = { answer: 'reply', reason: `the finding was re-routed after the builder's case and an independent arbiter: ${rerouted.find(x => x.startsWith(`round ${R} ${f.id} `)) || ''}` } }
+    for (const f of loop.open) { outcome[f.id] = 'reply'; answers[f.id] = { answer: 'reply', reason: `the finding was re-routed after the builder's case and an independent arbiter: ${rerouted.find(x => x.startsWith(`revision ${R} ${f.id} `)) || ''}` } }
   }
   const status = polishStatus()
   // Polish replies are built by code: an accepted suggestion says where it landed, a declined one gives its reason.
@@ -874,7 +874,7 @@ Return in items one entry for every thread above: its id, its answer (change, re
   let pr_body = ''
   const rest = items.filter(f => f.disposition !== 'polish')
   if (rest.length) {
-    const w = await ag(`Write the replies to a review of a pull request, for a reader who knows only the pull request. Read what the round changed with \`git log\` and \`git diff\` on this branch as needed; change nothing.
+    const w = await ag(`Write the replies to a review of a pull request, for a reader who knows only the pull request. Read what the revision changed with \`git log\` and \`git diff\` on this branch as needed; change nothing.
 
 ## The Pull Request's Description
 
@@ -884,21 +884,21 @@ ${A.pr || '(none)'}
 
 ${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
 
-## The Round's Rulings
+## The Revision's Rulings
 
-${rulings.filter(x => x.startsWith(`Round ${R}`)).join('\n') || '(none)'}
+${rulings.filter(x => x.startsWith(`Revision ${R}`)).join('\n') || '(none)'}
 
 For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
 - "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
 - "Not changed: <the reason, concrete>." when the outcome is reply;
 - "Question: <what's unclear>." when the outcome is question.
-No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the round changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
+No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the revision changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
       { label: 'write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
     if (!w) return fail('write-up')
     for (const x of w.replies) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
     pr_body = w.pr_body ? withFooter(w.pr_body) : ''
   }
-  return result('done', { pr_status: status, final_head: loop.head || head, round: R, outcome, replies, pr_body, ...(polishState ? { polish: polishState } : {}) })
+  return result('done', { pr_status: status, final_head: loop.head || head, revision: R, outcome, replies, pr_body, ...(polishState ? { polish: polishState } : {}) })
 }
 
 // ---------- Plan ----------

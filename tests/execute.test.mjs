@@ -180,7 +180,7 @@ test('an implementer still blocked with no question from the ruler still pauses'
 })
 
 const fixDone = () => ({ status: 'DONE', head_sha: sha('c'), summary: 'fixed', report: 'FIX-REPORT', red: 'not applicable: fix' })
-const round = items => ({ ...start, feedback: items, round: 2, pr: 'PR-DESC', head: sha('d') })
+const round = items => ({ ...start, feedback: items, revision: 2, pr: 'PR-DESC', head: sha('d') })
 test('the round prompt asks for a change, a reasoned reply or a question, and a failing test before a blocked fix', async () => {
   const { prompt } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 'breaks on empty input' }]))
   const p = prompt(key('Revision 2', 'fix r1'))
@@ -196,7 +196,7 @@ test('a blocked item answered with a change is re-reviewed and marked as a chang
   const { calls, result } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]))
   assert.ok(calls.some(c => c.key === key('Revision 2', 're-review r1'))); assert.equal(result.outcome['PR2-1'], 'change')
   assert.equal(result.pr_status, 'pending_review'); assert.match(result.replies[0].reply, /status=pending_review answer=change -->$/)
-  assert.equal(result.report, '- Review round 2: ddddddd..ccccccc. Threads: 1 changed')
+  assert.equal(result.report, '- Revision 2: ddddddd..ccccccc. Threads: 1 changed')
 })
 test('raised items are fixed or declined in round 1 and never re-reviewed', async () => {
   const { calls } = await run(round([{ id: 'PR2-1', disposition: 'raised', text: 't' }]), { [key('Revision 2', 'fix r1')]: () => ({ ...fixDone(), items: [{ id: 'PR2-1', answer: 'reply', reason: 'declined: x' }] }) })
@@ -207,9 +207,9 @@ test('a polish-only round makes one commit and leaves the PR ready_to_merge', as
     [key('Revision 2', 'polish')]: () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'clearer' }], head_sha: sha('f'), test_command: 'node --test' }),
     [key('Revision 2', 'polish check')]: () => ({ commits: 1, diff: 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-const n = 0\n+const total = 0\n', test_exit: 0, images: [{ id: 'PR2-1', text: 'const total = 0' }] }) })
   assert.equal(result.pr_status, 'ready_to_merge'); assert.ok(!calls.some(c => /^fix r|re-review/.test(c.name)))
-  assert.equal(result.replies[0].reply, `Applied in ${sha('f').slice(0, 7)}.\n\n<!-- dev-work:develop round=2 status=ready_to_merge answer=change -->`)
+  assert.equal(result.replies[0].reply, `Applied in ${sha('f').slice(0, 7)}.\n\n<!-- dev-work:develop revision=2 status=ready_to_merge answer=change -->`)
   assert.equal(result.final_head, sha('f')); assert.equal(result.pr_body, ''); assert.ok(!calls.some(c => c.key === key('Revision 2', 'write-up')))
-  assert.equal(result.report, `- Review round 2: ddddddd..fffffff. Threads: 1 changed\n- Polish: applied`)
+  assert.equal(result.report, `- Revision 2: ddddddd..fffffff. Threads: 1 changed\n- Polish: applied`)
 })
 test('a polish commit outside the accepted ranges sends the PR back for a normal round', async () => {
   const items = [{ id: 'PR2-1', disposition: 'polish', text: 'rename', path: 'a.js', start_line: 3, line: 3, replacement: 'const total = 0' }]
@@ -286,7 +286,7 @@ test('a polish suggestion without start_line is checked as the single line it gi
     [key('Revision 2', 'polish check')]: () => ({ commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+z\n', test_exit: 0, images: [{ id: 'PR2-1', text: 'z' }] }) })
   assert.equal(result.pr_status, 'ready_to_merge')
 })
-const round1 = { ...start, feedback: [{ id: 'PR1-1', disposition: 'blocked', text: 'rename x' }], round: 1, pr: 'THE-PR-TEXT', head: sha('f') }
+const round1 = { ...start, feedback: [{ id: 'PR1-1', disposition: 'blocked', text: 'rename x' }], revision: 1, pr: 'THE-PR-TEXT', head: sha('f') }
 
 test('the re-review asks for new findings as failures with kind, severity, likelihood and a case', async () => {
   const { prompt } = await run(start, oneFinding)
@@ -304,7 +304,7 @@ test('a held finding in a review round pauses it with the round and its feedback
   const { result, calls } = await run(round1, {
     're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...held1('Revision 1') })
   assert.equal(result.status, 'paused')
-  assert.equal(result.round, 1)
+  assert.equal(result.revision, 1)
   assert.deepEqual(result.feedback, round1.feedback)
   assert.equal(result.held[0].id, 'PR1-1')
   assert.ok(!calls.some(c => c.key === key('Revision 1', 'write-up')))
@@ -452,13 +452,13 @@ test('the final review pauses on a held finding', async () => {
   assert.match(result.open_findings.join('\n'), /final F-1: broken thing.*open when the run paused/)
 })
 test('a review round pauses on a held finding', async () => {
-  const { result } = await run({ ...round1, round: 2, feedback: [{ id: 'PR2-1', text: 'rename x' }] }, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }),
+  const { result } = await run({ ...round1, revision: 2, feedback: [{ id: 'PR2-1', text: 'rename x' }] }, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }),
     [key('Revision 2', 'case')]: () => ({ items: [{ id: 'PR2-1', dispute: false, severity: '', likelihood: '', reason: 'BUILDER-WHY' }] }), [key('Revision 2', 'arbiter')]: () => ({ items: [] }) })
-  assert.equal(result.status, 'paused'); assert.equal(result.held[0].id, 'PR2-1'); assert.match(result.open_findings.join('\n'), /round 2 PR2-1: rename x.*open when the run paused/)
+  assert.equal(result.status, 'paused'); assert.equal(result.held[0].id, 'PR2-1'); assert.match(result.open_findings.join('\n'), /revision 2 PR2-1: rename x.*open when the run paused/)
 })
 test('a review round re-routes an accepted dispute and writes it up', async () => {
   const { result } = await run(round1, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...dispute('high', 'remote', 'BUILDER-WHY', 'Revision 1', 'PR1-1'), ...verdict(true, 'a', 'Revision 1', 'PR1-1') })
-  assert.equal(result.status, 'done'); assert.match(result.rerouted[0], /round 1 PR1-1/); assert.equal(result.outcome['PR1-1'], 'reply')
+  assert.equal(result.status, 'done'); assert.match(result.rerouted[0], /revision 1 PR1-1/); assert.equal(result.outcome['PR1-1'], 'reply')
   assert.equal('held' in result, false)
 })
 test('no breaker, park, carry or surface remains', () => { assert.doesNotMatch(SCRIPT.split('\n').filter(l => !/RP\.(parked|surfaced)/.test(l)).join('\n'), /breaker|'park'|'carry'|'surface'|surfaced|parked/) })
@@ -628,7 +628,7 @@ test("a failure during a review round's fix loop keeps the feedback it was fixin
   for (const fail of [{ [key('Revision 1', 'fix r1')]: () => { throw new Error('usage limit reached') } }, { [key('Revision 1', 'fix r1')]: () => null }, { [key('Revision 1', 're-review r1')]: () => null }]) {
     const { result } = await run(round1, fail)
     assert.equal(result.status, 'failed')
-    assert.match(result.open_findings.join('\n'), /round 1 PR1-1: rename x.*open when the run failed/)
+    assert.match(result.open_findings.join('\n'), /revision 1 PR1-1: rename x.*open when the run failed/)
   }
 })
 
@@ -642,9 +642,9 @@ test('a build report lists what was left out', async () => {
   assert.match(result.report, /^- For later: 1$/m); assert.doesNotMatch(result.report, /Needs you|Left out/)
 })
 test('a review round reports its comments by outcome and whether the description changed', async () => {
-  const two = { ...start, feedback: [{ id: 'PR1-1', text: 'a' }, { id: 'PR1-2', text: 'b' }], round: 1, pr: 'DESC', head: sha('d') }
+  const two = { ...start, feedback: [{ id: 'PR1-1', text: 'a' }, { id: 'PR1-2', text: 'b' }], revision: 1, pr: 'DESC', head: sha('d') }
   const { result } = await run(two, { [key('Revision 1', 'write-up')]: () => ({ replies: [], pr_body: 'NEW' }) })
-  assert.equal(result.report, '- Review round 1: ddddddd..ccccccc. Threads: 2 changed\n- Description: updated')
+  assert.equal(result.report, '- Revision 1: ddddddd..ccccccc. Threads: 2 changed\n- Description: updated')
 })
 test('a paused build reports the build step it stopped at out of the steps built', async () => {
   const { result } = await run(start, { [key(S2, 'implement')]: blocked,
@@ -661,10 +661,27 @@ test('a pause at pre-flight keeps its wording', async () => {
   const { result } = await run(start, { 'pre-flight': () => ({ scan: [], task_models: [], rulings: [], question: asking }) })
   assert.match(result.report, /^- Build paused at pre-flight, /)
 })
-test('a paused review round does not repeat its round in the report', async () => {
-  const rd = { ...round1, feedback: [{ id: 'PR2-1', text: 'rename x' }], round: 2 }
-  const a = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...held1('Revision 2') })
-  assert.equal(a.result.status, 'paused'); assert.match(a.result.report, /^- Review round 2 paused, fffffff\.\.[0-9a-f]{7}/)
+test('a paused revision is at revision <R> and reports without repeating it', async () => {
+  const rd = { ...round1, feedback: [{ id: 'PR2-1', text: 'rename x' }], revision: 2 }
+  const { result } = await run(rd, { 're-review': () => ({ results: [], new_findings: [], out_of_scope: [] }), ...held1('Revision 2') })
+  assert.equal(result.status, 'paused'); assert.equal(result.at, 'revision 2'); assert.equal(result.revision, 2)
+  assert.match(result.report, /^- Revision 2 paused, fffffff\.\./)
+})
+test('a revision takes revision in its args and returns it', async () => {
+  const { result } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]))
+  assert.equal(result.revision, 2); assert.ok(!('round' in result))
+  assert.equal(result.report, '- Revision 2: ddddddd..ccccccc. Threads: 1 changed')
+  assert.match(result.replies[0].reply, /<!-- dev-work:develop revision=2 status=pending_review answer=change -->$/)
+})
+test('a failed revision reports its agent once', async () => {
+  const { result } = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'r', path: 'a.js', start_line: 3, line: 3, replacement: 'x' }]),
+    { [key('Revision 2', 'polish')]: () => ({ decisions: [{ id: 'PR2-1', accept: true, reason: 'ok' }], head_sha: sha('f'), test_command: 't' }), [key('Revision 2', 'polish check')]: () => null })
+  assert.equal(result.stage, 'Revision 2, polish check'); assert.match(result.report, /^- Revision 2 failed at polish check, /)
+})
+test('no prompt in a revision calls it a review round', async () => {
+  const { calls } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'raised', text: 'r' }]))
+  for (const c of calls) assert.doesNotMatch(c.prompt, /review round/i, c.key)
+  assert.match(calls.find(c => c.name === 're-review r1').prompt, /Revision 2 on the pull request/)
 })
 test('a failed build reports its stage, range and error', async () => {
   const { result } = await run(start, { [key(S1, 'review')]: () => { throw new Error('usage limit reached') } })
