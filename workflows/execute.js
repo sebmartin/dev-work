@@ -202,7 +202,7 @@ const withFooter = body => body.replace(/\r\n/g, '\n').replace(FOOTER_RE, '').tr
 const LOCAL = 'Work only in this checkout, your current directory: commit on the current branch, never push or touch a remote. Never open a pull request. Add every change as a new commit: never amend, rebase, reset or otherwise rewrite commits, and never force-add ignored files (no `git add -f`). Put any scratch files in .dev-work/scratch/ in this checkout, never anywhere else.'
 const NO_SUB = 'Do all of this yourself. Never spawn a subagent to do part of it, and above all never spawn a reviewer to check your work.'
 const INPUTS = (A.inputs || []).length ? `\nInput files the design names are in .dev-work/inputs/:\n${A.inputs.map(i => `- .dev-work/inputs/${i.name}: ${i.description}`).join('\n')}` : ''
-// A finding as the fixers and re-reviewers see it. Review-round feedback carries only an id, a disposition and text.
+// A finding as the fixers and re-reviewers see it. Revision feedback carries only an id, a disposition and text.
 const fmt = fs => fs.map(f => {
   const tags = [f.disposition, f.kind, f.severity && `${f.severity}, ${f.likelihood}`].filter(Boolean).join(' · ')
   return `- ${f.id}${tags ? ` (${tags})` : ''}: ${f.text}${f.case ? ` Case: ${f.case}` : ''}`
@@ -883,10 +883,6 @@ ${A.pr || '(none)'}
 ## The Threads and What Happened
 
 ${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
-
-## The Revision's Rulings
-
-${rulings.filter(x => x.startsWith(`Revision ${R}`)).join('\n') || '(none)'}
 
 For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
 - "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
