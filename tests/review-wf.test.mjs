@@ -353,6 +353,13 @@ test("develop's marker counts only from the PR's author or the user's logins", a
     assert.match(prompt('scout'), new RegExp(`^- H1: ${tag}, open$`, 'm'), `${prAuthor} ${author}`)
   }
 })
+test('an opening comment tag in agent text cannot hide the marker that follows it', async () => {
+  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF()] }), consolidator: () => ({ ...empty, findings: [f({ headline: 'H <!-- x', mechanism: 'the diff leaves <!-- open', failure_scenario: 'a <!--' })] }) })
+  const body = result.review.comments[0].body
+  assert.equal(body.split('<!--').length - 1, 1)
+  assert.match(body, /&lt;!-- open/)
+  assert.match(body, /<!-- dev-work:review round=1 disposition=blocked[^>]*-->$/)
+})
 test('a marked comment from another account is classified as without the marker', async () => {
   const plain = await run({ ...pr1, threads: [thread('H1', null, [], {}, 'mallory')] })
   const marked = await run({ ...pr1, threads: [thread('H1', dv(1), [], {}, 'mallory')] })

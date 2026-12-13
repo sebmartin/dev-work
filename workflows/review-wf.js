@@ -100,6 +100,9 @@ const FINDING_GUIDE = [
 // The marker a reviewer writes into its own comments: the round, then any fields (disposition= and the finding's values,
 // or reply=) in the order given.
 const MARK = (n, fields = {}) => `<!-- dev-work:review round=${n}${Object.entries(fields).map(([k, v]) => ` ${k}=${v}`).join('')} -->`
+// Agent-written text goes into comments ahead of a marker. An unclosed `<!--` in it would pair with the marker's `-->`
+// and hide the marker, so the opener is written as an entity (it renders the same).
+const plain = v => String(v).replaceAll('<!--', '&lt;!--')
 // ---- marker: begin ----
 // The one reader of dev-work markers. A marker is the last HTML comment in a text (each `<!--` pairs with the first
 // `-->` after it) whose first piece, split on whitespace, is exactly dev-work:review or dev-work:develop. Later
@@ -663,19 +666,19 @@ const applyAnswers = answers => {
     if (!s) action = 'none'
     else if (action === 'resolve') {
       const cite = v.basis !== 'user' && isStr(v.evidence) && v.evidence.trim() ? ` (${v.evidence.trim()})` : ''
-      out.replies.push({ thread: t.id, body: `${SETTLED} ${s.reply}${cite}${mark('settled', now)}`, state: 'settled', text: `${s.reply}${cite}` })
+      out.replies.push({ thread: t.id, body: `${SETTLED} ${plain(s.reply)}${plain(cite)}${mark('settled', now)}`, state: 'settled', text: `${s.reply}${cite}` })
       if (S.mine && !t.resolved) out.resolve.push(t.id)
       out.settled++
       state = 'closed'
     } else if (action === 'still_wrong') {
-      out.replies.push({ thread: t.id, body: `${STILL} ${s.reply}${mark('still_open', now)}`, state: 'still_open', text: s.reply })
+      out.replies.push({ thread: t.id, body: `${STILL} ${plain(s.reply)}${mark('still_open', now)}`, state: 'still_open', text: s.reply })
       if (S.mine && t.resolved) out.unresolve.push(t.id)
       state = 'open'
     } else if (action === 'push_back') {
-      out.replies.push({ thread: t.id, body: `${PUSHBACK} ${s.reply}${mark('pushback', now)}`, state: 'pushback', text: s.reply })
+      out.replies.push({ thread: t.id, body: `${PUSHBACK} ${plain(s.reply)}${mark('pushback', now)}`, state: 'pushback', text: s.reply })
       state = 'open'
     } else if (action === 'needs_person') {
-      out.replies.push({ thread: t.id, body: `${NEEDS} ${s.reply}${mark('needs_person', now)}`, state: 'needs_person', text: s.reply })
+      out.replies.push({ thread: t.id, body: `${NEEDS} ${plain(s.reply)}${mark('needs_person', now)}`, state: 'needs_person', text: s.reply })
       if (!CLOSED_BY_ROUTE.includes(disposition) && (disposition !== 'raised' || userRaised)) needs(t, s.reply)
       state = 'needs_person'
     } else action = 'none'
@@ -910,7 +913,7 @@ const polishComments = c => list(c.polish).filter(p => p && args.pr.files.includ
   // replacement (a deletion) is an empty block, not a blank line.
   const text = p.replacement.replace(/\r?\n$/, '')
   return { path: p.path, ...(p.start_line < p.line ? { start_line: p.start_line } : {}), line: p.line, polish: true,
-    body: `${EMOJI.polish} **${WORD.polish}**: ${p.why.trim()}\n\n${fence}suggestion\n${text}${text ? '\n' : ''}${fence}\n\n${MARK(S.round, { disposition: 'polish' })}` }
+    body: `${EMOJI.polish} **${WORD.polish}**: ${plain(p.why.trim())}\n\n${fence}suggestion\n${text}${text ? '\n' : ''}${fence}\n\n${MARK(S.round, { disposition: 'polish' })}` }
 })
 
 const cap = v => { const s = String(v); return s.charAt(0).toUpperCase() + s.slice(1) }
@@ -918,9 +921,9 @@ const render = (f, round) => {
   const d = f.disposition
   const lenses = Array.isArray(f.lenses) && f.lenses.length ? ` · ${f.lenses.join(', ')}` : ''
   return [
-    `${EMOJI[d]} **${WORD[d]}** · ${cap(f.kind)} · ${cap(f.severity)}, ${f.likelihood}: ${f.headline} · \`${f.location}\`${lenses} · ${f.verdict}`,
-    `**Mechanism.** ${f.mechanism}`,
-    `**Failure scenario.** ${f.failure_scenario}`,
+    `${EMOJI[d]} **${WORD[d]}** · ${cap(f.kind)} · ${cap(f.severity)}, ${f.likelihood}: ${plain(f.headline)} · \`${f.location}\`${lenses} · ${f.verdict}`,
+    `**Mechanism.** ${plain(f.mechanism)}`,
+    `**Failure scenario.** ${plain(f.failure_scenario)}`,
     MARK(round, { disposition: d, kind: f.kind, severity: f.severity, likelihood: f.likelihood }),
   ].join('\n\n')
 }
@@ -1143,7 +1146,7 @@ const main = async () => {
 
   const humanIds = new Set(S.humanThreads.map(t => t.id))
   const humanReplies = list(c.human_replies).filter(h => humanIds.has(h.thread) && isStr(h.reply) && h.reply.trim())
-    .map(h => ({ thread: h.thread, body: `${h.reply.trim()}\n\n${MARK(S.round)}`, text: h.reply.trim() }))
+    .map(h => ({ thread: h.thread, body: `${plain(h.reply.trim())}\n\n${MARK(S.round)}`, text: h.reply.trim() }))
 
   // The last step: comments made since the snapshot began reading. A check that fails leaves the snapshot's time as
   // the checked time, so the next round reads those comments, and the round still posts.
@@ -1213,7 +1216,7 @@ const main = async () => {
       const round = fields.get('round') ?? S.round
       fields.delete('round')
       const mark = MARK(round, Object.fromEntries(fields))
-      const next = { thread: id, body: `${LABELS[state] ? `${LABELS[state]} ` : ''}${text}\n\n${mark}`, state, text }
+      const next = { thread: id, body: `${LABELS[state] ? `${LABELS[state]} ` : ''}${plain(text)}\n\n${mark}`, state, text }
       if (at >= 0) replies[at] = next
       else replies.push(next)
       if (demote) {

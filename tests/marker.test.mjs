@@ -31,5 +31,9 @@ test('field reads a value in any position and never an inherited property', () =
   for (const v of [null, undefined, 42, {}]) assert.equal(readMark(v), null)
 })
 test('no other marker pattern is left in review-wf.js', () => {
-  assert.doesNotMatch(REVIEW_WF, /REVIEW_RE|DEVELOP_RE|FULL_MARK_RE|\/dev-work:\/|\[\^>\]\*-->|dev-work:review \[\^>\]/)
+  assert.doesNotMatch(REVIEW_WF, /REVIEW_RE|DEVELOP_RE|FULL_MARK_RE|\[\^>\]\*-->|dev-work:review \[\^>\]/)
+  // any regex literal, RegExp or string search that names a marker is a second reader
+  const SECOND_READER = /(?<![\w)\]'"`<>\/*])\/(?![\/*])(?:[^\/\n\\]|\\.)*dev-work:(?:[^\/\n\\]|\\.)*\/[dgimsuvy]*(?=[.,;)\s])|RegExp\([^)\n]*dev-work:|\.(?:includes|startsWith|indexOf|match)\([^)\n]*dev-work:/
+  assert.doesNotMatch(REVIEW_WF, SECOND_READER)
+  for (const s of ['m => /dev-work:develop/.test(m)', 'x.match(/<!-- dev-work:review/)', "new RegExp('dev-work:review')", "s.includes('dev-work:develop')"]) assert.match(s, SECOND_READER, s)
 })
