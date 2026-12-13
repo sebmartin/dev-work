@@ -292,8 +292,10 @@ test('codex runs beside the lenses in round 1 and its findings go to the consoli
 })
 test('the codex runner is told the exact command, the prompt with the goal and design, and the schema', async () => {
   const { prompt, calls } = await run(pr1)
-  for (const x of ['codex exec -s read-only --output-schema', ' -o ', GOAL_TEXT, '`.dev-work/design.md`', '"additionalProperties":false']) assert.ok(prompt('codex').includes(x), x)
+  for (const x of ['codex exec --output-schema', ' -o ', ' 2> ', "grep -c -E '^bwrap: .*namespace'", GOAL_TEXT, '`.dev-work/design.md`', '"additionalProperties":false']) assert.ok(prompt('codex').includes(x), x)
   assert.ok(calls.find(c => c.label === 'codex').opts.schema.required.includes('exit_code'))
+  assert.ok(!prompt('codex').includes(' -s '), 'the user\'s own sandbox setting is not overridden')
+  assert.ok(calls.find(c => c.label === 'codex').opts.schema.required.includes('sandbox_errors'))
 })
 test('every way codex can fail leaves the same lenses and a complete review, with the reason', async () => {
   const cases = [
@@ -303,6 +305,7 @@ test('every way codex can fail leaves the same lenses and a complete review, wit
     [pr1, { codex: () => ({ exit_code: 1, output: '', stderr: 'You have hit your usage limit' }) }, /status 1.*usage limit/],
     [pr1, { codex: () => ({ exit_code: 0, output: '', stderr: '' }) }, /empty/],
     [pr1, { codex: () => ({ exit_code: 0, output: '{"findings":[{"file":"a.js"', stderr: '' }) }, /not JSON/],
+    [pr1, { codex: () => ({ exit_code: 0, output: '{"findings":[]}', stderr: 'bwrap: No permissions to create a new namespace', sandbox_errors: 3 }) }, /could not run its commands.*sandbox/],
   ]
   for (const [args, over, why] of cases) {
     const { result, calls } = await run(args, over)

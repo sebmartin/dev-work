@@ -131,7 +131,11 @@ const VALUES = { kind: oneOf(KIND_VALUES), severity: oneOf(SEVERITY_VALUES), lik
 const FINDING = obj({ file: str, line: int, headline: str, ...VALUES, lens: str, mechanism: str, failure_scenario: str })
 const FINDINGS = obj({ findings: arr(FINDING) })
 const CODEX_SCHEMA = FINDINGS // written into the runner's prompt as JSON text for --output-schema
-const CODEX_RUN = obj({ exit_code: int, output: str, stderr: str })
+const COMMAND_RUN = obj({ exit_code: int, output: str, stderr: str })
+const CODEX_RUN = obj({ exit_code: int, output: str, stderr: str, sandbox_errors: int })
+// A line bubblewrap prints when Codex's Linux sandbox can't start: every command Codex runs then fails, yet codex exec
+// still exits 0 with whatever it wrote. Anchored at the line start so file contents Codex prints rarely match.
+const SANDBOX_ERROR = '^bwrap: .*namespace'
 // The late agent's answer: ids of prepared findings (N1, N2, ...) a late comment makes moot, and replies by thread id.
 const LATE = obj({ replies: arr(obj({ thread: str, body: str })) })
 const SCOUT = obj({ surfaces: arr(obj({ file: str, tags: arr(oneOf(TAGS)) })), lenses: arr(oneOf(LENSES)) })
@@ -793,8 +797,8 @@ const runnerPrompt = () => {
 2. Write the text between the two fence lines below (a line of only backticks, the same length at both ends; backtick lines inside the text belong to it), exactly as it is, to <dir>/prompt.md.
 3. Write this JSON, exactly as it is, to <dir>/schema.json:
 ${JSON.stringify(CODEX_SCHEMA)}
-4. From the current directory, run \`codex exec -s read-only --output-schema <dir>/schema.json -o <dir>/out.json - < <dir>/prompt.md\` with the Bash timeout at its maximum, 600000 ms.
-5. Return exit_code: the command's exit status, or -1 if it timed out or couldn't start. Return output: the full contents of <dir>/out.json verbatim, or '' if it is missing. Return stderr: the last 20 lines of the command's error output.
+4. From the current directory, run \`codex exec --output-schema <dir>/schema.json -o <dir>/out.json - < <dir>/prompt.md 2> <dir>/err.txt\` with the Bash timeout at its maximum, 600000 ms.
+5. Return exit_code: the command's exit status, or -1 if it timed out or couldn't start. Return output: the full contents of <dir>/out.json verbatim, or '' if it is missing. Return stderr: the last 20 lines of <dir>/err.txt. Return sandbox_errors: the number that \`grep -c -E '${SANDBOX_ERROR}' <dir>/err.txt\` prints, or 0 if <dir>/err.txt is missing.
 6. Remove <dir>.
 
 ${fence}
@@ -804,14 +808,16 @@ ${fence}`
 
 const FINDING_TYPES = { file: isStr, line: Number.isInteger, headline: isStr, kind: v => KIND_VALUES.includes(v), severity: v => SEVERITY_VALUES.includes(v),
   likelihood: v => LIKELIHOOD_VALUES.includes(v), lens: isStr, mechanism: isStr, failure_scenario: isStr }
-// The check that decides whether Codex contributes: its run is accepted only on exit 0 with output that parses
-// against the schema. Anything else is a reason, never findings.
+// The check that decides whether Codex contributes: its run is accepted only on exit 0, with no sandbox failure, and
+// with output that parses against the schema. Anything else is a reason, never findings.
 const codexFindings = r => {
   if (r === null || r === undefined || typeof r !== 'object') return { reason: 'the Codex runner returned nothing' }
   if (r.exit_code !== 0) {
     const last = norm(r.stderr).split('\n').map(l => l.trim()).filter(Boolean).pop() || 'no error output'
     return { reason: `codex exited with status ${r.exit_code}: ${last}` }
   }
+  if (Number.isInteger(r.sandbox_errors) && r.sandbox_errors > 0)
+    return { reason: 'codex could not run its commands: its sandbox could not start (bwrap could not create a namespace); set sandbox_mode in ~/.codex/config.toml' }
   if (!isStr(r.output) || r.output.trim() === '') return { reason: 'codex returned empty output' }
   let out
   try { out = JSON.parse(r.output) } catch { return { reason: 'codex output is not JSON (cut short?)' } }
@@ -1145,7 +1151,7 @@ const main = async () => {
   }
   const lateStep = async () => {
     let r = null
-    try { r = await ag(lateCheckPrompt(), { label: 'late-check', phase: 'Review', model: 'haiku', effort: 'low', schema: CODEX_RUN }) } catch { r = null }
+    try { r = await ag(lateCheckPrompt(), { label: 'late-check', phase: 'Review', model: 'haiku', effort: 'low', schema: COMMAND_RUN }) } catch { r = null }
     const got = readLate(r)
     const base = { posted: routed.posted, replies: [...applied.replies, ...humanReplies], dropped: routed.dropped, states: [], urls: [], checked: args.late.at, late: { checked: args.late.at, comments: 0, error: null } }
     if (got.error) return { ...base, late: { ...base.late, error: got.error } }

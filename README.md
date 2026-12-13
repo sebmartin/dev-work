@@ -149,7 +149,7 @@ Threads can hold private notes, so the agents that write code are not given them
 - Claude Code, with dynamic workflows enabled.
 - The ai-workspace plugin.
 - The GitHub CLI (`gh`), signed in.
-- Codex CLI (optional), installed and signed in, for a second opinion in full review passes.
+- Codex CLI (optional), installed and signed in, for a second opinion in full review passes. It runs with the sandbox from your Codex config, read-only unless you set otherwise. Where that sandbox can't start, as in some containers, the review reports Codex as not run; if the machine is already isolated, set `sandbox_mode = "danger-full-access"` in `~/.codex/config.toml`.
 
 ## Install
 
