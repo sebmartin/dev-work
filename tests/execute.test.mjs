@@ -844,3 +844,36 @@ test('every failure names its heading and agent', async () => {
     [{ implement: blocked, [key(S1, 'rule a1')]: () => null }, `${S1}, rule a1`],
   ]) assert.equal((await run(args, over)).result.stage, want)
 })
+
+const labelled = (label, title = 'one') => () => ({ ...defaults.plan(), tasks: [{ n: 1, title, label, text: 'TASK ONE' }, { n: 2, title: 'two', label: 'second thing', text: 'TASK TWO' }] })
+const headOf = async (label, title) => { const { calls, result } = await run(start, { plan: labelled(label, title) }); return { h: calls[2].phase, result } }
+test('the planner is asked for a label and its schema carries one', async () => {
+  const { calls } = await run(start); const p = calls.find(c => c.name === 'plan')
+  assert.match(p.prompt, /label/); assert.match(p.prompt, /two to four words/)
+  assert.ok(p.opts.schema.properties.tasks.items.required.includes('label'))
+  const rp = (await run(replanArgs, { plan: replanned })).calls.find(c => c.name === 'plan')
+  assert.ok(rp.opts.schema.properties.tasks.items.required.includes('label'))
+})
+test('a planner label reaches the heading', async () => {
+  assert.equal((await headOf('data layer')).h, 'Build step 1/2: data layer')
+  assert.equal((await headOf('Task 3')).h, 'Build step 1/2: Task 3')
+})
+test('a bad label still gives a sensible heading and the same run', async () => {
+  const good = await headOf('data layer')
+  for (const [label, want, title] of [
+    ['', 'Build step 1/2: one'], ['   ', 'Build step 1/2: one'], ['!!! ---', 'Build step 1/2: one'],
+    ['data\nlayer\r\n', 'Build step 1/2: data layer'], ['a\u0007b', 'Build step 1/2: ab'], ['db, cache: (fast)', 'Build step 1/2: db cache fast'],
+    ['alpha beta gamma delta epsilon zeta eta theta', 'Build step 1/2: alpha beta gamma delta epsilon zeta eta…'],
+    ['x'.repeat(50), `Build step 1/2: ${'x'.repeat(39)}…`],
+    [42, 'Build step 1/2: one'], [null, 'Build step 1/2: one'], [{ a: 1 }, 'Build step 1/2: one'], ['​​', 'Build step 1/2: one'],
+    ['', 'Build step 1/2: one two', 'one: two'], ['', 'Build step 1/2', '???'],
+  ]) {
+    const { h, result } = await headOf(label, title)
+    assert.equal(h, want, JSON.stringify(label)); assert.equal(result.status, 'done')
+    assert.deepEqual(result.tasks.map(t => t.state), good.result.tasks.map(t => t.state))
+  }
+})
+test('a cut never splits a character', async () => {
+  const { h } = await headOf('a' + '😀'.repeat(45)); const label = h.slice('Build step 1/2: '.length)
+  assert.equal([...label].length, 40); assert.ok(label.endsWith('…')); assert.doesNotMatch(label, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+})

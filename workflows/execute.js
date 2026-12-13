@@ -91,7 +91,13 @@ const stage = name => `${where}, ${name}`
 const fail = name => result('failed', { stage: stage(name) })
 const ag = (prompt, opts = {}) => { lastStage = stage(opts.label); return agent(prompt, { agentType: 'dev-work:worker', ...opts, phase: heading }) }
 // A build step's heading: its number among the tasks this run builds, and what it builds.
-const stepLabel = t => (typeof t.title === 'string' ? t.title.trim() : '')
+// A planner's label is display text, so it is cleaned here and never trusted: a bad one falls back to the title, then to none.
+const cut40 = s => { const cps = [...s]; if (cps.length <= 40) return s
+  let head = cps.slice(0, 39).join(''); if (cps[39] !== ' ' && head.includes(' ')) head = head.slice(0, head.lastIndexOf(' '))
+  return `${head.trimEnd()}…` }
+const cleanLabel = s => (typeof s !== 'string' ? '' : cut40(s.replace(/\p{Cc}/gu, c => (/\s/.test(c) ? ' ' : '')).replace(/[,:()]/g, ' ').replace(/\s+/g, ' ').trim()))
+const hasWord = s => /[\p{L}\p{N}]/u.test(s)
+const stepLabel = t => { const l = cleanLabel(t.label); if (hasWord(l)) return l; const c = cleanLabel(t.title); return hasWord(c) ? c : '' }
 const stepHeading = (i, n, label) => (label ? `Build step ${i}/${n}: ${label}` : `Build step ${i}/${n}`)
 const CAP = 5
 const TIERS = ['haiku', 'sonnet', 'opus']
@@ -109,9 +115,9 @@ const LEVEL = robustnessOf(A.design)
 const FINDING = obj({ id: str, kind: oneOf(KIND_VALUES), severity: oneOf(SEVERITY_VALUES), likelihood: oneOf(LIKELIHOOD_VALUES),
   text: { type: 'string', description: 'file:line, what goes wrong and why; no fix' }, case: { type: 'string', description: 'a concrete input or state where it happens' } })
 const POLISH = obj({ file: str, line: int, text: { type: 'string', description: 'the exact replacement for that line' } })
-const PLAN = obj({ overview: str, global_constraints: str, review_focus: str, assumptions: arr(str), follow_ups: arr(str), tasks: arr(obj({ n: int, title: str, text: str })) })
+const PLAN = obj({ overview: str, global_constraints: str, review_focus: str, assumptions: arr(str), follow_ups: arr(str), tasks: arr(obj({ n: int, title: str, label: { type: 'string', description: 'two to four words naming the thing the step builds' }, text: str })) })
 const DISPOSITIONS = ['kept', 'revised', 'new', 'dropped']
-const REPLAN = { ...PLAN, properties: { ...PLAN.properties, tasks: arr(obj({ n: int, title: str, text: str, disposition: { type: 'string', enum: DISPOSITIONS }, reason: str, from: { type: 'integer', description: 'for a kept or revised task, the old plan task number it comes from, as the outcomes list numbers it' } }, ['n', 'title', 'text', 'disposition', 'reason'])) } }
+const REPLAN = { ...PLAN, properties: { ...PLAN.properties, tasks: arr(obj({ n: int, title: str, label: PLAN.properties.tasks.items.properties.label, text: str, disposition: { type: 'string', enum: DISPOSITIONS }, reason: str, from: { type: 'integer', description: 'for a kept or revised task, the old plan task number it comes from, as the outcomes list numbers it' } }, ['n', 'title', 'label', 'text', 'disposition', 'reason'])) } }
 const IMPL = obj({
   status: { type: 'string', enum: ['DONE', 'DONE_WITH_CONCERNS', 'NEEDS_CONTEXT', 'BLOCKED'] },
   head_sha: SHA,
@@ -1023,7 +1029,7 @@ Write the full plan, overview and tasks, to .dev-work/implementation-plan.md in 
 - overview: everything in the plan before the first task (title, Goal, Architecture, Tech Stack, Global Constraints, Review Focus, file structure).
 - global_constraints and review_focus: those two sections' text.
 - assumptions and follow_ups: one entry each.
-- tasks: in order, each with its number, its title and its full text, exactly as the plan has it${RP ? ', its disposition (kept, revised, new or dropped), its reason, and for a kept or revised task \`from\`, the old plan task number it comes from' : ''}.`,
+- tasks: in order, each with its number, its title, its label (two to four words naming the thing the step builds, such as "data layer" or "codex install", not the action) and its full text, exactly as the plan has it${RP ? ', its disposition (kept, revised, new or dropped), its reason, and for a kept or revised task \`from\`, the old plan task number it comes from' : ''}.`,
   { label: 'plan', model: 'opus', effort: 'medium', schema: RP ? REPLAN : PLAN })
 if (!planned) return fail('plan')
 plan = planned
