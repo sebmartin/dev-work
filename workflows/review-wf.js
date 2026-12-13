@@ -912,8 +912,11 @@ const polishComments = c => list(c.polish).filter(p => p && args.pr.files.includ
   // GitHub takes the block body as the replacement text: one trailing newline is the block's own, and an empty
   // replacement (a deletion) is an empty block, not a blank line.
   const text = p.replacement.replace(/\r?\n$/, '')
+  // The replacement goes in verbatim, so a comment opener left unclosed in it would pair with the marker's `-->`
+  // and swallow the marker. Close it with a `-->` of our own after the fence.
+  const closer = /<!--/.test(text.replace(/<!--[\s\S]*?-->/g, '')) ? '-->\n\n' : ''
   return { path: p.path, ...(p.start_line < p.line ? { start_line: p.start_line } : {}), line: p.line, polish: true,
-    body: `${EMOJI.polish} **${WORD.polish}**: ${plain(p.why.trim())}\n\n${fence}suggestion\n${text}${text ? '\n' : ''}${fence}\n\n${MARK(S.round, { disposition: 'polish' })}` }
+    body: `${EMOJI.polish} **${WORD.polish}**: ${plain(p.why.trim())}\n\n${fence}suggestion\n${text}${text ? '\n' : ''}${fence}\n\n${closer}${MARK(S.round, { disposition: 'polish' })}` }
 })
 
 const cap = v => { const s = String(v); return s.charAt(0).toUpperCase() + s.slice(1) }

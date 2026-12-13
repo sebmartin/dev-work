@@ -1000,6 +1000,14 @@ test('a polish suggestion is fenced past its backticks and dropped when it canno
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: 'a ```` b' }), pol({ path: 'elsewhere.js' }), pol({ start_line: 9, line: 4 })] }) })
   assert.equal(result.review.comments.length, 1); assert.match(result.review.comments[0].body, /^`{5}suggestion\n/m)
 })
+test('a polish replacement with an unclosed comment opener does not swallow the marker', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: '<!-- TODO' }), pol({ replacement: '<!-- a --> x' })] }) })
+  const [open, closed] = result.review.comments
+  assert.match(open.body, /```suggestion\n<!-- TODO\n```\n\n-->\n\n<!-- dev-work:review round=1 disposition=polish -->$/)
+  assert.ok(open.body.endsWith('<!-- dev-work:review round=1 disposition=polish -->'))
+  assert.doesNotMatch(closed.body, /\n-->\n/)
+  for (const c of [open, closed]) assert.equal(c.body.match(/<!--[\s\S]*?-->/g).pop(), '<!-- dev-work:review round=1 disposition=polish -->')
+})
 test('a polish deletion is an empty suggestion block and a trailing newline adds no blank line', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: '' }), pol({ replacement: 'x\n' })] }) })
   const [d, t] = result.review.comments
