@@ -968,11 +968,11 @@ const summary = ({ round, fullPass, since, verdict, fixable, raisedOpen, waiting
   if (lateUrls.length) parts.push(`Late comments: ${lateUrls.join(', ')}.`)
   if (left === 0) parts.push(rounds === ROUND_LIMIT ? `Round ${ROUND_LIMIT} of ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.` : `Round ${rounds}; the limit is ${ROUND_LIMIT} automatic rounds. Later rounds wait for you.`)
   if (backlog.length) {
-    const lines = backlog.map(f => `- ${f.headline} · \`${f.location}\` (${cap(f.severity)}, ${f.likelihood})`).join('\n')
+    const lines = backlog.map(f => `- ${plain(f.headline)} · \`${f.location}\` (${cap(f.severity)}, ${f.likelihood})`).join('\n')
     parts.push(`<details><summary>For later (${backlog.length})</summary>\n\n${lines}\n\n</details>`)
   }
   const extra = norm(note).trim()
-  if (verdict === 'needs_work' && extra && !statusLike(extra)) parts.push(extra)
+  if (verdict === 'needs_work' && extra && !statusLike(extra)) parts.push(plain(extra))
   parts.push('---', FOOTER, summaryMark({ round, fullPass, verdict, left, checked }))
   return parts.join('\n\n')
 }

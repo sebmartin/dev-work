@@ -1008,6 +1008,12 @@ test('a polish replacement with an unclosed comment opener does not swallow the 
   assert.doesNotMatch(closed.body, /\n-->\n/)
   for (const c of [open, closed]) assert.equal(c.body.match(/<!--[\s\S]*?-->/g).pop(), '<!-- dev-work:review round=1 disposition=polish -->')
 })
+test('an unclosed comment opener in a backlog headline or note does not hide the summary marker', async () => {
+  const { result } = await run({ ...pr1, robustness: 'personal' }, { consolidator: () => ({ ...empty, findings: [f({ severity: 'low', likelihood: 'plausible', headline: 'Template loses a stray `<!--` opener', location: 'a.js:3' })] }) })
+  assert.match(result.review.body, /For later/)
+  const m = result.review.body.match(/<!--[\s\S]*?-->/g).pop()
+  assert.match(m, /^<!-- dev-work:review round=1 /)
+})
 test('a polish deletion is an empty suggestion block and a trailing newline adds no blank line', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: '' }), pol({ replacement: 'x\n' })] }) })
   const [d, t] = result.review.comments
