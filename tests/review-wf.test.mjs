@@ -12,7 +12,7 @@ const iso = n => new Date(T0 + n * 3600 * 1000).toISOString()
 
 const rv = (n, d = 'blocked', k = 'defect', s = 'high', l = 'likely') => `<!-- dev-work:review round=${n} disposition=${d} kind=${k} severity=${s} likelihood=${l} -->`
 const rp = (n, state) => `<!-- dev-work:review round=${n} reply=${state} -->`
-const dv = (n, extra = '') => `<!-- dev-work:develop round=${n}${extra} -->`
+const dv = (n, extra = '') => `<!-- dev-work:develop revision=${n}${extra} -->`
 const pr1 = { pr: { head: sha('c'), base: sha('b'), files: ['a.js', 'b.js'], author: 'seb' }, since: null, rounds: [], threads: [],
   paths: { pr: '.dev-work/pr.json', design: '.dev-work/design.md' }, logins: ['seb'], reviewer: 'seb', codex: { available: true, reason: '' }, robustness: 'production',
   late: { at: iso(0), command: '/p/scripts/pr-late-comments.sh 7 o/r ' + iso(0) } }
@@ -338,6 +338,32 @@ test('every prompt names pr.json and the conversation is read from it', async ()
 // ---- Later rounds: the verifier ----
 const later = { ...pr1, since: sha('a'), rounds: [review(1, { full: true, at: 1, commit: sha('a') })],
   threads: [thread('T1', rv(1), [{ author: 'seb', mark: dv(1), at: 2 }])] }
+test("develop's marker counts only from the PR's author or the user's logins", async () => {
+  // own PR: a develop reply in a polish thread resolves it only when develop's
+  for (const [author, resolved] of [['seb', true], ['mallory', false]]) {
+    const t = thread('T1', rv(1, 'polish'), [{ author, at: 2, mark: dv(1, ' status=pending_review answer=change') }])
+    const { result } = await run({ ...later, threads: [t] })
+    assert.equal(result.review.resolve.includes('T1'), resolved, author)
+  }
+  // the opener's tag in the scout prompt, on the user's PR and on someone else's (pr.author alice)
+  const cases = [['seb', 'seb', 'develop'], ['seb', 'mallory', 'teammate'],
+    ['alice', 'alice', 'develop'], ['alice', 'seb', 'develop'], ['alice', 'mallory', 'teammate'], [null, null, 'teammate']]
+  for (const [prAuthor, author, tag] of cases) {
+    const { prompt } = await run({ ...pr1, pr: { ...pr1.pr, author: prAuthor }, threads: [thread('H1', dv(1), [], {}, author)] })
+    assert.match(prompt('scout'), new RegExp(`^- H1: ${tag}, open$`, 'm'), `${prAuthor} ${author}`)
+  }
+})
+test('a marked comment from another account is classified as without the marker', async () => {
+  const plain = await run({ ...pr1, threads: [thread('H1', null, [], {}, 'mallory')] })
+  const marked = await run({ ...pr1, threads: [thread('H1', dv(1), [], {}, 'mallory')] })
+  assert.equal(marked.prompt('scout').match(/^- H1: .*$/m)[0], plain.prompt('scout').match(/^- H1: .*$/m)[0])
+})
+test('a reviewer marker spread over lines is read like the one-line form', async () => {
+  const multi = '<!--\n\tdev-work:review   round=1\r\ndisposition=raised kind=defect severity=low likelihood=likely\n-->'
+  const one = rv(1, 'raised', 'defect', 'low', 'likely')
+  const a = await run({ ...later, threads: [thread('T1', multi, [])] }), b = await run({ ...later, threads: [thread('T1', one, [])] })
+  assert.deepEqual(a.result.open, b.result.open); assert.equal(a.result.verdict, b.result.verdict)
+})
 const userSaysLeaveIt = { ...later, threads: [thread('T1', rv(1), [{ author: 'seb', mark: null, at: 2 }])] }
 const v = (id, action, basis, evidence, reply) => ({ id, action, basis, evidence, reply })
 
