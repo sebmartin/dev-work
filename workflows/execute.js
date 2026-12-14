@@ -5,30 +5,28 @@ export const meta = {
   phases: [{ title: 'Plan' }, { title: 'Final review' }, { title: 'Write-up' }],
 }
 
-// args: { files, robustness, design, inputs, pr_template, base, feedback?, revision?, pr?, head?, replan? }
+// args: { files, robustness, base, feedback?, revision?, head?, replan? }
 //   files        { design, pr_template?, previous_plan?, decision?, pr_body? }, each { path, hash }: the fixed path of a
 //                file develop staged in the worktree and its git hash. Required: design always; pr_template on a first
 //                run and a re-plan; previous_plan on a re-plan; pr_body on a revision. argsProblem checks the form.
 //   robustness   prototype, personal or production, read by develop from the design; there is no default
-//   design       the design's text, verbatim
-//   inputs       [{ name, description }] for files the session staged in .dev-work/inputs/
-//   pr_template  the PR template's text
 //   base         the commit the branch starts from (40 hex)
 //   feedback     for a revision: [{ id, disposition: 'blocked'|'raised'|'edit'|'polish', text, path?, start_line?, line?,
 //                replacement? }], the reviewer's findings and the user's clear edits; develop answers discussion itself.
 //                A polish item with no start_line is the single line `line`.
-//   revision, pr the revision number and the PR's current description
+//   revision     the revision number
 //   head         for a revision: the branch's commit id before the revision
-//   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog, rerouted,
-//                open_findings, decision, head }. source is 'paused' or 'failed' when the earlier run's
+//   replan       to re-plan a branch an earlier run built part of: { source, tasks, rulings, backlog, rerouted,
+//                open_findings, head }. source is 'paused' or 'failed' when the earlier run's
 //                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog
-//                and open_findings are empty); decision is the decision-log text added since the pause, or
-//                ''; head is the branch's current commit. Each planned task comes back kept, revised, new or dropped,
+//                and open_findings are empty); head is the branch's current commit. The old plan and the decision
+//                are files.previous_plan and files.decision. Each planned task comes back kept, revised, new or dropped,
 //                and only revised and new tasks are built.
 //
 // Every agent runs in the session's working directory, the worktree, as a dev-work worker: it gets only
-// its prompt, never the threads tools. Everything passes as text in prompts and structured results; no
-// file is an interface between agents and no agent exists only to run a command. The run's record is its
+// its prompt, never the threads tools. Relayed documents (the design, the PR template, the old plan, the
+// decision, the PR description) are files in .dev-work/, named in prompts by path and hash; results are structured and
+// no agent exists only to run a command. The run's record is its
 // transcript, and a relaunch in the same session replays completed agents.
 //
 // Reviewers report failures, never fixes, each with kind, severity, likelihood and a case. Code routes each to a
@@ -220,7 +218,12 @@ const FOOTER_RE = /\n*-{3,}[ \t]*\n[ \t]*Written by agents with \[dev-work\]\([^
 const withFooter = body => body.replace(/\r\n/g, '\n').replace(FOOTER_RE, '').trimEnd() + FOOTER
 const LOCAL = 'Work only in this checkout, your current directory: commit on the current branch, never push or touch a remote. Never open a pull request. Add every change as a new commit: never amend, rebase, reset or otherwise rewrite commits, and never force-add ignored files (no `git add -f`). Put any scratch files in .dev-work/scratch/ in this checkout, never anywhere else.'
 const NO_SUB = 'Do all of this yourself. Never spawn a subagent to do part of it, and above all never spawn a reviewer to check your work.'
-const INPUTS = (A.inputs || []).length ? `\nInput files the design names are in .dev-work/inputs/:\n${A.inputs.map(i => `- .dev-work/inputs/${i.name}: ${i.description}`).join('\n')}` : ''
+// A relayed file is named in a prompt by its fixed path and its hash, so a change to its contents changes the prompt and
+// a resume re-runs the agent. argsProblem has checked every entry the run needs.
+const at = name => `\`${FILE_PATHS[name]}\` (version \`${A.files[name].hash}\`)`
+const FILE_NOUN = { design: 'The design', pr_template: 'The pull request template', previous_plan: 'The old plan', decision: 'The decision that changed the design', pr_body: "The pull request's current description" }
+const fileRef = (name, how) => `${FILE_NOUN[name]} is ${at(name)}. ${how === 'read' ? 'Read all of it before anything else.' : 'Consult it as needed.'} Do not edit it.${name === 'pr_body' ? ' It is a read-only copy of the description as it stands on GitHub; if you are asked for a description, return the full new text.' : ''}`
+const INPUTS = () => `\nInput files, if any, are in .dev-work/inputs/; the design, ${at('design')}, says what each one is.`
 // A finding as the fixers and re-reviewers see it. Revision feedback carries only an id, a disposition and text.
 const fmt = fs => fs.map(f => {
   const tags = [f.disposition, f.kind, f.severity && `${f.severity}, ${f.likelihood}`].filter(Boolean).join(' · ')
@@ -370,7 +373,7 @@ ${context}
 
 Global constraints from the design and plan that bind this task:
 ${constraints}
-${applicable.length ? `\nRulings made in this run that bind your work (the design is the binding authority; these settle what it and the plan left open):\n${applicable.join('\n')}\n` : ''}${INPUTS}
+${applicable.length ? `\nRulings made in this run that bind your work (the design is the binding authority; these settle what it and the plan left open):\n${applicable.join('\n')}\n` : ''}${INPUTS()}
 ## Your Job
 
 1. Implement exactly what the task specifies
@@ -561,7 +564,7 @@ The change implementing the plan below, on the current branch.
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Plan
 
@@ -606,7 +609,7 @@ const ruler = (question, schema, name) => ag(`You make the judgment calls a pers
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 ${planText ? `\n## The Plan\n\n${planText}\n` : ''}
 ## Rulings so far
 
@@ -682,7 +685,7 @@ const raisedPrompt = context => list => `${context} Re-run the tests that cover 
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## Rulings Made in This Run
 
@@ -707,7 +710,7 @@ const arbitrate = async ({ open, reports, prefix, model = 'sonnet' }) => {
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Open Findings
 
@@ -726,7 +729,7 @@ ${reports.join('\n\n') || '(none)'}`,
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Findings and the Builder's Case
 
@@ -788,7 +791,7 @@ if (A.feedback) {
   // failing test first, and not re-reviewed.
   const raisedNow = items.filter(f => f.disposition === 'raised' || f.disposition === 'edit')
   const feedbackIds = new Set(items.map(f => f.id))
-  const task = `Revision ${R} on the pull request for this branch. The design:\n\n${A.design}\n\nThe pull request's description:\n\n${A.pr || '(none)'}`
+  const task = `Revision ${R} on the pull request for this branch.\n\n${fileRef('design', 'consult')}\n\n${fileRef('pr_body', 'consult')}`
   const outcome = {}, answers = {}, replies = []
   let head = A.head, polishState = '', polishPassed = true, decisions = new Map()
 
@@ -800,7 +803,7 @@ if (A.feedback) {
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## The Suggestions
 
@@ -835,13 +838,13 @@ ${ranges.map(r => `   - ${r.id}: ${r.to < r.from ? 'no lines (return an empty st
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## The Pull Request's Description
 
-${A.pr || '(none)'}
+${fileRef('pr_body', 'consult')}
 
-Read what the branch changes with \`git diff ${A.base}..HEAD\` as needed.${INPUTS}
+Read what the branch changes with \`git diff ${A.base}..HEAD\` as needed.${INPUTS()}
 ${reports.length ? `\n## Earlier Fix Reports\n\n${reports.join('\n\n')}\n` : ''}${items.length ? `
 ## Blocked Threads
 
@@ -898,7 +901,7 @@ Return in items one entry for every thread above: its id, its answer (change, re
 
 ## The Pull Request's Description
 
-${A.pr || '(none)'}
+${fileRef('pr_body', 'read')}
 
 ## The Threads and What Happened
 
@@ -932,8 +935,8 @@ const replanSection = !RP ? '' : `
 ## Re-plan
 
 This design was planned and partly built before, on this branch. ${RP.source === 'failed'
-  ? `The earlier run failed for an operational reason, not because of the design.${RP.decision ? ` The design was changed before it, by this decision:\n\n${RP.decision}` : ' The design is unchanged.'}`
-  : `The old plan below was built for a design that turned out to be missing something. What changed:\n\n${RP.decision || '(no decision was recorded; compare the old plan with the design above)'}`}
+  ? `The earlier run failed for an operational reason, not because of the design.${A.files.decision ? ` The design was changed before it, by this decision:\n\n${fileRef('decision', 'read')}` : ' The design is unchanged.'}`
+  : `The old plan below was built for a design that turned out to be missing something. What changed:\n\n${A.files.decision ? fileRef('decision', 'read') : '(no decision was recorded; compare the old plan with the design above)'}`}
 
 Nothing in the old plan is reused by default: every task, built or not, has to be justified again against the updated design. Plan from the updated design first, then check the old plan for what still holds. Mark every task in your plan with a disposition and its reason:
 - kept: already built and still right. It is not built again. Give it \`from\`, the old plan's task number as the outcomes below list it: only a task whose \`from\` the earlier run's outcomes show as done (or kept) is accepted as kept, and any other is built.
@@ -947,11 +950,11 @@ No result of the earlier run exists, only its plan and the branch, so every task
 
 ### The Old Plan
 
-${RP.plan}
+${fileRef('previous_plan', 'read')}
 ` : `
 ### The Old Plan
 
-${RP.plan}
+${fileRef('previous_plan', 'read')}
 
 ### Each Task's Outcome
 
@@ -1034,11 +1037,11 @@ After writing the complete plan, look at the design with fresh eyes and check th
 5. Proportion: a plan several times longer than the design it implements is a transcript of the program. If code blocks are most of it, replace bodies with signatures, test names and assertions.
 
 Fix what you find inline.
-${INPUTS}
+${INPUTS()}
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 ${replanSection}
 ## Return
 
@@ -1205,7 +1208,7 @@ if (finalOpen.length || finalExtra.raised.length || finalExtra.polish.length) {
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## Rulings Made in This Run
 
@@ -1249,11 +1252,11 @@ const w = await ag(`Write the pull request description for this branch, for a re
 
 ## The Template
 
-${A.pr_template}
+${fileRef('pr_template', 'read')}
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Plan's Overview
 
@@ -1266,7 +1269,7 @@ Deliberate scope cuts:
 ${plan.follow_ups.map(x => `- ${x}`).join('\n') || '(none)'}
 
 ## The Run
-${RP && RP.decision ? `\nRe-planned after: ${RP.decision}\n` : ''}
+${RP && A.files.decision ? `\nRe-planned after: ${fileRef('decision', 'read')}\n` : ''}
 Tasks:
 ${outcomes().map(e => e.state === 'kept' ? `- Task ${e.task}: ${e.title}. Kept from the earlier run: ${e.reason}`
     : e.state === 'dropped' ? `- Task ${e.task}: ${e.title}. Dropped: ${e.reason}`

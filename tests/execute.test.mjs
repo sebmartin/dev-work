@@ -60,7 +60,12 @@ async function run(args, overrides = {}) {
 const PATHS = { design: '.dev-work/design.md', pr_template: '.dev-work/pr-template.md', previous_plan: '.dev-work/previous-plan.md', decision: '.dev-work/decision.md', pr_body: '.dev-work/pr-body.md' }
 const H = { design: sha('1'), pr_template: sha('2'), previous_plan: sha('3'), decision: sha('4'), pr_body: sha('5') }
 const file = (name, hash = H[name]) => ({ path: PATHS[name], hash })
-const start = { design: 'THE-DESIGN', inputs: [{ name: 'cases.json', description: 'test cases' }], pr_template: 'THE-TEMPLATE', base: BASE,
+const BT = '`'
+const AT = name => `${BT}${PATHS[name]}${BT} (version ${BT}${H[name]}${BT})`
+const INPUTS_LINE = `Input files, if any, are in .dev-work/inputs/; the design, ${AT('design')}, says what each one is.`
+// The first line holding s that is not the inputs sentence, which names the design too.
+const lineWith = (p, s) => p.split('\n').find(l => l.includes(s) && !l.includes('.dev-work/inputs/')) || ''
+const start = { base: BASE,
   files: { design: file('design'), pr_template: file('pr_template') }, robustness: 'production' }
 const revisionFiles = { design: file('design'), pr_body: file('pr_body') }
 const replanFiles = { design: file('design'), pr_template: file('pr_template'), previous_plan: file('previous_plan') }
@@ -81,10 +86,10 @@ test('every agent runs as a dev-work worker', async () => {
 test('prompts carry the rulings, the staged inputs, and the implementer report and failing run', async () => {
   const { prompt } = await run(start)
   assert.match(prompt(key(S2, 'implement')), /PREFLIGHT-RULING/)
-  assert.match(prompt(key(S1, 'implement')), /\.dev-work\/inputs\/cases\.json/)
+  assert.ok(prompt(key(S1, 'implement')).includes(INPUTS_LINE))
   assert.match(prompt(key(S1, 'review')), /REPORT-OF-implement-1/)
   assert.match(prompt(key(S1, 'review')), /RED-OF-implement-1/)
-  assert.match(prompt(key('Write-up', 'write-up')), /THE-TEMPLATE/)
+  assert.ok(prompt(key('Write-up', 'write-up')).includes(AT('pr_template')))
 })
 
 test('the planner writes the plan to .dev-work/implementation-plan.md', async () => {
@@ -186,7 +191,7 @@ test('an implementer still blocked with no question from the ruler still pauses'
 })
 
 const fixDone = () => ({ status: 'DONE', head_sha: sha('c'), summary: 'fixed', report: 'FIX-REPORT', red: 'not applicable: fix' })
-const round = items => ({ ...start, files: revisionFiles, feedback: items, revision: 2, pr: 'PR-DESC', head: sha('d') })
+const round = items => ({ ...start, files: revisionFiles, feedback: items, revision: 2, head: sha('d') })
 test('the round prompt asks for a change, a reasoned reply or a question, and a failing test before a blocked fix', async () => {
   const { prompt } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 'breaks on empty input' }]))
   const p = prompt(key('Revision 2', 'fix r1'))
@@ -302,7 +307,7 @@ test('a polish suggestion without start_line is checked as the single line it gi
     [key('Revision 2', 'polish check')]: () => ({ commits: 1, diff: '--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-a\n+z\n', test_exit: 0, images: [{ id: 'PR2-1', text: 'z' }] }) })
   assert.equal(result.pr_status, 'ready_to_merge')
 })
-const round1 = { ...start, files: revisionFiles, feedback: [{ id: 'PR1-1', disposition: 'blocked', text: 'rename x' }], revision: 1, pr: 'THE-PR-TEXT', head: sha('f') }
+const round1 = { ...start, files: revisionFiles, feedback: [{ id: 'PR1-1', disposition: 'blocked', text: 'rename x' }], revision: 1, head: sha('f') }
 
 test('the re-review asks for new findings as failures with kind, severity, likelihood and a case', async () => {
   const { prompt } = await run(start, oneFinding)
@@ -326,8 +331,8 @@ test('a held finding in a review round pauses it with the round and its feedback
   assert.ok(!calls.some(c => c.key === key('Revision 1', 'write-up')))
 })
 
-const replanArgs = { ...start, files: { ...replanFiles, decision: file('decision') }, replan: { source: 'paused', plan: 'OLD-PLAN', tasks: [{ task: 1, title: 'one', state: 'done', commits: 'aaaaaaa..bbbbbbb' }],
-  rulings: ['Ruling: OLD; why: w; cost if wrong: c'], backlog: ['OLD-BACKLOG'], open_findings: ['OLD-OPEN'], decision: 'THE-DECISION', head: sha('d') } }
+const replanArgs = { ...start, files: { ...replanFiles, decision: file('decision') }, replan: { source: 'paused', tasks: [{ task: 1, title: 'one', state: 'done', commits: 'aaaaaaa..bbbbbbb' }],
+  rulings: ['Ruling: OLD; why: w; cost if wrong: c'], backlog: ['OLD-BACKLOG'], open_findings: ['OLD-OPEN'], head: sha('d') } }
 const replanned = () => ({ overview: 'OVERVIEW', global_constraints: 'GC', review_focus: 'RF', assumptions: [], follow_ups: [], tasks: [
   { n: 1, title: 'one', text: 'TASK ONE', disposition: 'kept', reason: 'still right', from: 1 },
   { n: 2, title: 'two', text: 'TASK TWO', disposition: 'revised', reason: 'flag changes' },
@@ -349,7 +354,7 @@ test('re-plan mode skips kept tasks and builds revised and new ones', async () =
 
 test('the re-planner gets the old plan, the outcomes, the rulings, the decision and the findings', async () => {
   const { prompt, calls } = await run(replanArgs, { plan: replanned })
-  for (const x of ['OLD-PLAN', 'aaaaaaa..bbbbbbb', 'Ruling: OLD', 'THE-DECISION', 'Backlog:\n- OLD-BACKLOG', 'Open when the run ended:\n- OLD-OPEN', 'turned out to be missing something', 'reused by default']) assert.ok(prompt(key('Plan', 'plan')).includes(x), x)
+  for (const x of [AT('previous_plan'), 'aaaaaaa..bbbbbbb', 'Ruling: OLD', AT('decision'), 'Backlog:\n- OLD-BACKLOG', 'Open when the run ended:\n- OLD-OPEN', 'turned out to be missing something', 'reused by default']) assert.ok(prompt(key('Plan', 'plan')).includes(x), x)
   assert.doesNotMatch(prompt(key('Plan', 'plan')), /Deferred:|declined/)
   assert.ok(calls.find(c => c.key === key('Plan', 'plan')).opts.schema.properties.tasks.items.required.includes('disposition'))
   assert.match(prompt(key(RS1, 'implement')), /Ruling: OLD/)
@@ -371,12 +376,12 @@ test('a withdrawn ruling is matched whole, not as a substring of other carried r
 
 test('a re-plan after a failed re-plan still shows the planner the decision that caused it', async () => {
   const { prompt } = await run({ ...replanArgs, replan: { ...replanArgs.replan, source: 'failed' } }, { plan: replanned })
-  assert.match(prompt(key('Plan', 'plan')), /THE-DECISION/)
+  assert.ok(prompt(key('Plan', 'plan')).includes(AT('decision')))
   assert.match(prompt(key('Plan', 'plan')), /operational reason/)
 })
 
 test('a re-plan from the saved plan alone treats every task as unverified', async () => {
-  const { prompt } = await run({ ...start, files: replanFiles, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], decision: '', head: sha('d') } }, { plan: replanned })
+  const { prompt } = await run({ ...start, files: replanFiles, replan: { source: 'saved-plan', tasks: [], rulings: [], backlog: [], open_findings: [], head: sha('d') } }, { plan: replanned })
   assert.match(prompt(key('Plan', 'plan')), /unverified/)
 })
 
@@ -627,7 +632,7 @@ test('the re-plan schema requires from on no task', async () => {
 })
 
 test('a re-plan from the saved plan alone still accepts kept from the planner', async () => {
-  const { calls } = await run({ ...start, files: replanFiles, replan: { source: 'saved-plan', plan: 'OLD-PLAN', tasks: [], rulings: [], backlog: [], open_findings: [], decision: '', head: sha('d') } }, { plan: replanned })
+  const { calls } = await run({ ...start, files: replanFiles, replan: { source: 'saved-plan', tasks: [], rulings: [], backlog: [], open_findings: [], head: sha('d') } }, { plan: replanned })
   assert.deepEqual(built(calls), [RS1, RS2])
 })
 
@@ -658,7 +663,7 @@ test('a build report lists what was left out', async () => {
   assert.match(result.report, /^- For later: 1$/m); assert.doesNotMatch(result.report, /Needs you|Left out/)
 })
 test('a review round reports its comments by outcome and whether the description changed', async () => {
-  const two = { ...start, files: revisionFiles, feedback: [{ id: 'PR1-1', text: 'a' }, { id: 'PR1-2', text: 'b' }], revision: 1, pr: 'DESC', head: sha('d') }
+  const two = { ...start, files: revisionFiles, feedback: [{ id: 'PR1-1', text: 'a' }, { id: 'PR1-2', text: 'b' }], revision: 1, head: sha('d') }
   const { result } = await run(two, { [key('Revision 1', 'write-up')]: () => ({ replies: [], pr_body: 'NEW' }) })
   assert.equal(result.report, '- Revision 1: ddddddd..ccccccc. Threads: 2 changed\n- Description: updated')
 })
@@ -813,7 +818,7 @@ test('findings the arbiter re-routed before a pause carry across a re-plan into 
 })
 
 test('a re-plan of a run saved before dispositions reads its parked, surfaced, deferred, declined and follow_ups fields', async () => {
-  const old = { source: 'paused', plan: 'OLD-PLAN', tasks: [], rulings: [], parked: ['OLD-PARKED'], surfaced: ['OLD-SURFACED'], deferred: ['OLD-DEFERRED'], declined: ['OLD-DECLINED'], follow_ups: ['OLD-FOLLOW'], decision: 'D', head: sha('d') }
+  const old = { source: 'paused', tasks: [], rulings: [], parked: ['OLD-PARKED'], surfaced: ['OLD-SURFACED'], deferred: ['OLD-DEFERRED'], declined: ['OLD-DECLINED'], follow_ups: ['OLD-FOLLOW'], head: sha('d') }
   const { prompt } = await run({ ...start, files: replanFiles, replan: old }, { plan: replanned })
   for (const x of ['Open when the run ended:\n- OLD-PARKED\n- OLD-SURFACED', 'Backlog:\n- OLD-DEFERRED\n- OLD-DECLINED\n- OLD-FOLLOW']) assert.ok(prompt(key('Plan', 'plan')).includes(x), x)
 })
@@ -954,4 +959,73 @@ test('findings are routed by the robustness argument, not by the design text', a
   const one = { [key(S1, 'review')]: () => ({ ...defaultsReview(), quality_verdict: 'Needs fixes', findings: [F({ severity: 'medium', likelihood: 'remote' })] }) }
   const { result } = await run({ ...start, robustness: 'prototype', design: 'Robustness: personal\n\nD' }, one)
   assert.equal(result.dropped.length, 1); assert.equal(result.backlog.length, 0)
+})
+
+// ---- Pointers to the relayed files ----
+const polishItem = { id: 'PR2-3', disposition: 'polish', text: 'p', path: 'a.js', line: 3, replacement: 'z' }
+const busyBuild = { [key(S1, 'review')]: () => ({ spec_verdict: 'fail', cannot_verify: [], quality_verdict: 'Needs fixes', findings: [F(), F({ id: 'T1-2', severity: 'low', likelihood: 'likely' })], polish: [{ file: 'a.js', line: 3, text: 'z' }], pr_notes: [] }),
+  [key('Final review', 'review')]: () => ({ summary: 'S', ready: 'No', findings: [F({ id: 'F-1' }), F({ id: 'F-2', severity: 'low', likelihood: 'likely' })], polish: [], pr_notes: [] }),
+  're-review': (p, k) => ({ ...defaults['re-review'](p), out_of_scope: k.startsWith('Final review') ? [F({ id: 'F-R-1', severity: 'low', likelihood: 'likely' })] : [] }) }
+const busyRevision = { args: round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'raised', text: 'r' }, polishItem]),
+  overrides: { [key('Revision 2', 'polish')]: () => ({ decisions: [{ id: 'PR2-3', accept: true, reason: 'clearer' }], head_sha: sha('f'), test_command: 'node --test' }),
+    [key('Revision 2', 'polish check')]: () => ({ commits: 1, diff: 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -3 +3 @@\n-const n = 0\n+z\n', test_exit: 0, images: [{ id: 'PR2-3', text: 'z' }] }) } }
+
+test('no prompt holds the text of a relayed document', async () => {
+  const legacy = { design: 'DESIGN-MARKER', pr_template: 'TEMPLATE-MARKER', inputs: [{ name: 'INPUT-MARKER', description: 'INPUT-MARKER' }], pr: 'PR-MARKER' }
+  const runs = [await run({ ...start, ...legacy }, busyBuild), await run({ ...replanArgs, ...legacy, replan: { ...replanArgs.replan, plan: 'PLAN-MARKER', decision: 'DECISION-MARKER' } }, { plan: replanned }),
+    await run({ ...busyRevision.args, ...legacy }, busyRevision.overrides), await run({ ...start, ...legacy }, { ...stuck, ...dispute('medium', 'remote'), ...verdict(true, 'a') })]
+  for (const { calls } of runs) for (const c of calls) assert.doesNotMatch(c.prompt, /MARKER/, c.key)
+  assert.doesNotMatch(SCRIPT, /\bA\.(design|pr_template|inputs|pr)\b|\bRP\.(plan|decision)\b/)
+})
+
+test("changing one file's hash changes exactly the prompts that point to it", async () => {
+  for (const [name, args, over] of [['design', start, busyBuild], ['pr_template', start, busyBuild], ['previous_plan', replanArgs, { plan: replanned }],
+    ['decision', replanArgs, { plan: replanned }], ['pr_body', busyRevision.args, busyRevision.overrides], ['design', busyRevision.args, busyRevision.overrides]]) {
+    const a = await run(args, over), b = await run({ ...args, files: { ...args.files, [name]: file(name, sha('9')) } }, over)
+    assert.deepEqual(b.calls.map(c => c.key), a.calls.map(c => c.key))
+    let changed = 0
+    a.calls.forEach((c, i) => { const points = c.prompt.includes(PATHS[name])
+      assert.equal(c.prompt !== b.calls[i].prompt, points, `${name} ${c.key}`); if (points) { changed++; assert.ok(b.calls[i].prompt.includes(sha('9'))) } })
+    assert.ok(changed > 0, name)
+  }
+})
+
+test('the must-read agents read the whole design first, and the fixers consult it', async () => {
+  const mustRead = /Read all of it before anything else/, consult = /Consult it as needed/
+  const first = await run(start, busyBuild)
+  for (const k of [key('Plan', 'plan'), key('Plan', 'pre-flight'), key('Final review', 'review'), key('Write-up', 'write-up')]) assert.match(lineWith(first.prompt(k), AT('design')), mustRead, k)
+  const disputed = await run(start, { ...stuck, ...dispute('medium', 'remote'), ...verdict(true, 'a') })
+  for (const k of [key(S1, 'case'), key(S1, 'arbiter')]) assert.match(lineWith(disputed.prompt(k), AT('design')), mustRead, k)
+  for (const k of [key('Final review', 'raised'), key('Final review', 'fix')]) {
+    const l = lineWith(first.prompt(k), AT('design')); assert.match(l, consult, k); assert.doesNotMatch(l, /Read all of it/, k)
+  }
+  const rev = await run(busyRevision.args, busyRevision.overrides)
+  for (const k of [key('Revision 2', 'polish'), key('Revision 2', 'fix r1'), key('Revision 2', 're-review r1')]) {
+    const l = lineWith(rev.prompt(k), AT('design')); assert.match(l, consult, k); assert.doesNotMatch(l, /Read all of it/, k)
+  }
+  const re = await run(replanArgs, { plan: replanned })
+  for (const name of ['previous_plan', 'decision']) assert.match(lineWith(re.prompt(key('Plan', 'plan')), AT(name)), mustRead, name)
+})
+
+test("the implementer's first dispatch and the task reviewer get no pointer but the inputs sentence", async () => {
+  const { prompt } = await run(start)
+  const impl = prompt(key(S1, 'implement'))
+  assert.equal(impl.split(PATHS.design).length, 2); assert.ok(impl.includes(INPUTS_LINE)); assert.doesNotMatch(impl, /Read all of it|Consult it as needed/)
+  assert.doesNotMatch(prompt(key(S1, 'review')), /\.dev-work\//)
+})
+
+test('every prompt with the inputs sentence uses the fixed sentence', async () => {
+  const { prompt } = await run(start); const r = await run(busyRevision.args, busyRevision.overrides)
+  for (const p of [prompt(key('Plan', 'plan')), prompt(key(S1, 'implement')), r.prompt(key('Revision 2', 'fix r1'))]) assert.ok(p.includes(INPUTS_LINE))
+})
+
+test("every prompt given the description's path is told it is read-only and returns a new text", async () => {
+  const { calls } = await run(busyRevision.args, busyRevision.overrides)
+  const given = calls.filter(c => c.prompt.includes(PATHS.pr_body)); assert.ok(given.length >= 3)
+  for (const c of given) { assert.match(c.prompt, /read-only copy of the description as it stands on GitHub/, c.key); assert.match(c.prompt, /return the full new text/, c.key) }
+})
+
+test('a revision on a pull request with an empty description runs', async () => {
+  const { result } = await run({ ...round1, files: { ...round1.files, pr_body: file('pr_body', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391') } })
+  assert.equal(result.status, 'done')
 })
