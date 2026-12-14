@@ -116,9 +116,9 @@ const argsProblem = a => {
   const files = a.files
   if (typeof files !== 'object' || files === null || Array.isArray(files)) return 'files must be an object'
   for (const name of Object.keys(files)) if (!Object.hasOwn(FILE_PATHS, name)) return `files.${name} is not a file this workflow takes`
-  const kindOfRun = a.feedback ? 'a revision' : a.replan ? 're-plan' : 'a first run'
-  const required = ['design', ...(kindOfRun === 'a revision' ? ['pr_body'] : kindOfRun === 're-plan' ? ['pr_template', 'previous_plan'] : ['pr_template'])]
-  for (const name of required) if (!Object.hasOwn(files, name)) return `files.${name} is required on ${kindOfRun === 're-plan' ? 'a re-plan' : kindOfRun}`
+  const kindOfRun = a.feedback ? 'a revision' : a.replan ? 'a re-plan' : 'a first run'
+  const required = ['design', ...(a.feedback ? ['pr_body'] : a.replan ? ['pr_template', 'previous_plan'] : ['pr_template'])]
+  for (const name of required) if (!Object.hasOwn(files, name)) return `files.${name} is required on ${kindOfRun}`
   for (const [name, entry] of Object.entries(files)) {
     if (typeof entry !== 'object' || entry === null) return `files.${name} must be { path, hash }`
     if (entry.path !== FILE_PATHS[name]) return `files.${name}.path must be ${FILE_PATHS[name]}; got ${JSON.stringify(entry.path)}`
