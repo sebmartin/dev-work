@@ -275,14 +275,15 @@ test('a declined polish suggestion is answered with its reason and makes no comm
   assert.ok(!calls.some(c => c.key === key('Revision 2', 'polish check'))); assert.match(result.replies[0].reply, /^The name matches the API\./)
   assert.equal(result.pr_status, 'ready_to_merge'); assert.equal(result.outcome['PR2-1'], 'reply')
 })
-test('an unclosed comment opener in agent text does not hide the develop marker', async () => {
+test('an unclosed comment opener in agent text stays as written and does not hide the develop marker', async () => {
   const mark = /<!-- dev-work:develop revision=2 status=\w+ answer=\w+ -->$/
-  const last = body => body.match(/<!--[\s\S]*?-->/g).pop()
+  const last = body => body.match(/<!--[^<>]*-->/g).pop()
   const decl = await run(round([{ id: 'PR2-1', disposition: 'polish', text: 'p', path: 'a.js', start_line: 1, line: 1, replacement: 'z' }]), { [key('Revision 2', 'polish')]: () => ({ decisions: [{ id: 'PR2-1', accept: false, reason: 'A stray `<!--` stays.' }], head_sha: sha('d'), test_command: '' }) })
   assert.match(decl.result.replies[0].reply, mark); assert.match(last(decl.result.replies[0].reply), /^<!-- dev-work:develop /)
   const wu = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), { [key('Revision 2', 'write-up')]: () => ({ replies: [{ id: 'PR2-1', reply: 'Skips a stray `<!--` now.' }], pr_body: '' }) })
   const r = wu.result.replies.find(x => x.id === 'PR2-1').reply
   assert.match(r, mark); assert.match(last(r), /^<!-- dev-work:develop /)
+  assert.match(r, /a stray `<!--` now/); assert.doesNotMatch(r, /&lt;/)
 })
 test('a polish round with other items stays pending_review and replies to every item', async () => {
   const { result } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'polish', text: 'p', path: 'a.js', start_line: 1, line: 1, replacement: 'z' }]), { [key('Revision 2', 'polish')]: () => ({ decisions: [{ id: 'PR2-2', accept: false, reason: 'no' }], head_sha: sha('d'), test_command: '' }) })

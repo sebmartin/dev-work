@@ -137,9 +137,6 @@ const closed = rr => new Set(rr.results.filter(r => r.addressed && (r.evidence |
 const QUESTION = obj({ question: str, reason: { type: 'string', enum: ['expensive to reverse', 'scope creep'] }, why: str, if_guessed: str, options: arr(str), recommendation: str })
 const RULINGS = { rulings: arr(str), question: QUESTION }
 // The invisible line /dev-work:review reads to tell develop's replies from a person's.
-// Agent-written text goes ahead of the marker. An unclosed `<!--` in it would pair with the marker's `-->` and hide the
-// marker, so the opener is written as an entity (it renders the same).
-const plain = v => String(v).replaceAll('<!--', '&lt;!--')
 const DEV_MARK = (r, status, answer) => `<!-- dev-work:develop revision=${r} status=${status} answer=${answer} -->`
 // Whether a polish commit's `git diff -U0` stays inside the accepted suggestions: every file is an accepted suggestion's
 // path, every hunk's old range lies inside the lines of one accepted suggestion on that path, and every line the hunk
@@ -872,7 +869,7 @@ Return in items one entry for every thread above: its id, its answer (change, re
     const accepted = !!(d && d.accept)
     outcome[f.id] = accepted ? 'change' : 'reply'
     const text = accepted ? (polishPassed ? `Applied in ${String(head).slice(0, 7)}.` : `Applied in ${String(head).slice(0, 7)}, but the commit did not pass its check, so this goes back for a normal review.`) : String((d && d.reason) || 'Not applied.')
-    replies.push({ id: f.id, reply: `${plain(text)}\n\n${DEV_MARK(R, status, outcome[f.id])}` })
+    replies.push({ id: f.id, reply: `${text}\n\n${DEV_MARK(R, status, outcome[f.id])}` })
   }
   let pr_body = ''
   const rest = items.filter(f => f.disposition !== 'polish')
@@ -894,7 +891,7 @@ For each item, write one reply of one or two lines, standing on its own, that st
 No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the revision changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
       { label: 'write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
     if (!w) return fail('write-up')
-    for (const x of w.replies) replies.push({ ...x, reply: `${plain(x.reply).trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
+    for (const x of w.replies) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
     pr_body = w.pr_body ? withFooter(w.pr_body) : ''
   }
   return result('done', { pr_status: status, final_head: loop.head || head, revision: R, outcome, replies, pr_body, ...(polishState ? { polish: polishState } : {}) })

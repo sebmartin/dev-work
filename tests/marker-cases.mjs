@@ -30,6 +30,10 @@ export const MARKER_CASES = [
   miss('unclosed', 'text <!-- dev-work:develop revision=2'),
   miss('outside', 'dev-work:develop revision=2'),
   miss('nbsp', '<!-- dev-work:develop revision=2 -->'),
-  miss('nested opener', '<!-- note <!-- dev-work:develop revision=2 -->'),
+  hit('unclosed opener before', '<!-- dev-work:develop revision=2 -->', DEV, [['revision', '2']], 'adds a reader for <!-- dev-work markers\n\n<!-- dev-work:develop revision=2 -->'),
+  hit('stray closer after', '<!-- dev-work:review round=3 -->', REV, [['round', '3']], '<!-- dev-work:review round=3 --> and a stray --> here'),
+  hit('nested opener', '<!-- dev-work:develop revision=2 -->', DEV, [['revision', '2']], '<!-- note <!-- dev-work:develop revision=2 -->'),
+  miss('angle bracket inside', '<!-- dev-work:develop revision=2 a<b -->'),
+  miss('closer inside', 'x <!-- dev-work:develop revision=2 > y -->'),
   miss('empty', '<!---->'),
 ]
