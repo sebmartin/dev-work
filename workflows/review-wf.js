@@ -85,9 +85,6 @@ const route = (severity, likelihood, level) => {
   const column = LIKELIHOOD_VALUES.indexOf(likelihood)
   return row && column >= 0 ? row[column] : 'blocked'
 }
-// Only a line of its own sets the level, so prose or backticks that quote the line never do.
-const ROBUSTNESS_RE = /^Robustness:[ \t]*(prototype|personal|production)[ \t]*$/m
-const robustnessOf = text => (typeof text === 'string' && (text.match(ROBUSTNESS_RE) || [])[1]) || 'production'
 const TEST_WEAKENING = `Test weakening. A change that weakens an existing test is a blocking finding unless the design or the pull request's description names it and says why. Weakening is anything that lets a test pass in more cases than before: removing or loosening an assertion, skipping a test, adding an exception or an entry to an allowed list, or changing shared test code that decides whether a result passes, such as helpers, matchers, fixtures and stand-ins. Making a test stricter, turning a skipped test back on, and removing an exception the code no longer needs aren't weakening. Read every change to a test file or shared test code that existed before this change with that question. A weakened test is high severity: a check that passes when it should fail.`
 const FINDING_GUIDE = [
   'A finding is about a failure: what goes wrong, the mechanism, and a concrete case where it happens. It carries no fix, at any severity: never a fix or a prescribed change. It may name a pattern elsewhere in the repository as context, never as a prescription.',

@@ -5,7 +5,11 @@ export const meta = {
   phases: [{ title: 'Plan' }, { title: 'Final review' }, { title: 'Write-up' }],
 }
 
-// args: { design, inputs, pr_template, base, feedback?, revision?, pr?, head?, replan? }
+// args: { files, robustness, design, inputs, pr_template, base, feedback?, revision?, pr?, head?, replan? }
+//   files        { design, pr_template?, previous_plan?, decision?, pr_body? }, each { path, hash }: the fixed path of a
+//                file develop staged in the worktree and its git hash. Required: design always; pr_template on a first
+//                run and a re-plan; previous_plan on a re-plan; pr_body on a revision. argsProblem checks the form.
+//   robustness   prototype, personal or production, read by develop from the design; there is no default
 //   design       the design's text, verbatim
 //   inputs       [{ name, description }] for files the session staged in .dev-work/inputs/
 //   pr_template  the PR template's text
@@ -28,7 +32,7 @@ export const meta = {
 // transcript, and a relaunch in the same session replays completed agents.
 //
 // Reviewers report failures, never fixes, each with kind, severity, likelihood and a case. Code routes each to a
-// disposition from the design's robustness level (the shared routing block below): blocked findings go to the fix
+// disposition from the robustness argument (the shared routing block below): blocked findings go to the fix
 // loop and are re-reviewed, raised ones are fixed or declined without re-review, backlog and drop are recorded.
 //
 // The implementer, task reviewer, re-reviewer and branch reviewer prompts are adapted from Superpowers
@@ -71,9 +75,6 @@ const route = (severity, likelihood, level) => {
   const column = LIKELIHOOD_VALUES.indexOf(likelihood)
   return row && column >= 0 ? row[column] : 'blocked'
 }
-// Only a line of its own sets the level, so prose or backticks that quote the line never do.
-const ROBUSTNESS_RE = /^Robustness:[ \t]*(prototype|personal|production)[ \t]*$/m
-const robustnessOf = text => (typeof text === 'string' && (text.match(ROBUSTNESS_RE) || [])[1]) || 'production'
 const TEST_WEAKENING = `Test weakening. A change that weakens an existing test is a blocking finding unless the design or the pull request's description names it and says why. Weakening is anything that lets a test pass in more cases than before: removing or loosening an assertion, skipping a test, adding an exception or an entry to an allowed list, or changing shared test code that decides whether a result passes, such as helpers, matchers, fixtures and stand-ins. Making a test stricter, turning a skipped test back on, and removing an exception the code no longer needs aren't weakening. Read every change to a test file or shared test code that existed before this change with that question. A weakened test is high severity: a check that passes when it should fail.`
 const FINDING_GUIDE = [
   'A finding is about a failure: what goes wrong, the mechanism, and a concrete case where it happens. It carries no fix, at any severity: never a fix or a prescribed change. It may name a pattern elsewhere in the repository as context, never as a prescription.',
@@ -110,8 +111,26 @@ const SHA = { type: 'string', pattern: '^[0-9a-f]{40}$', description: 'the full 
 const obj = (props, req = Object.keys(props)) => ({ type: 'object', properties: props, required: req })
 const arr = items => ({ type: 'array', items })
 const oneOf = values => ({ type: 'string', enum: values })
-// The design's robustness level, which routes every finding in this run.
-const LEVEL = robustnessOf(A.design)
+// The fixed path of each file develop stages in the worktree.
+const FILE_PATHS = { design: '.dev-work/design.md', pr_template: '.dev-work/pr-template.md', previous_plan: '.dev-work/previous-plan.md', decision: '.dev-work/decision.md', pr_body: '.dev-work/pr-body.md' }
+// The first problem with the arguments, starting with the argument's name, or '' when they are valid.
+const argsProblem = a => {
+  const files = a.files
+  if (typeof files !== 'object' || files === null || Array.isArray(files)) return 'files must be an object'
+  for (const name of Object.keys(files)) if (!Object.hasOwn(FILE_PATHS, name)) return `files.${name} is not a file this workflow takes`
+  const kindOfRun = a.feedback ? 'a revision' : a.replan ? 're-plan' : 'a first run'
+  const required = ['design', ...(kindOfRun === 'a revision' ? ['pr_body'] : kindOfRun === 're-plan' ? ['pr_template', 'previous_plan'] : ['pr_template'])]
+  for (const name of required) if (!Object.hasOwn(files, name)) return `files.${name} is required on ${kindOfRun === 're-plan' ? 'a re-plan' : kindOfRun}`
+  for (const [name, entry] of Object.entries(files)) {
+    if (typeof entry !== 'object' || entry === null) return `files.${name} must be { path, hash }`
+    if (entry.path !== FILE_PATHS[name]) return `files.${name}.path must be ${FILE_PATHS[name]}; got ${JSON.stringify(entry.path)}`
+    if (typeof entry.hash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.hash)) return `files.${name}.hash must be 40 or 64 lowercase hex characters; got ${JSON.stringify(entry.hash)}`
+  }
+  if (!ROBUSTNESS_LEVELS.includes(a.robustness)) return `robustness must be prototype, personal or production; got ${JSON.stringify(a.robustness)}`
+  return ''
+}
+// The robustness argument routes every finding in this run.
+const LEVEL = A.robustness
 const FINDING = obj({ id: str, kind: oneOf(KIND_VALUES), severity: oneOf(SEVERITY_VALUES), likelihood: oneOf(LIKELIHOOD_VALUES),
   text: { type: 'string', description: 'file:line, what goes wrong and why; no fix' }, case: { type: 'string', description: 'a concrete input or state where it happens' } })
 const POLISH = obj({ file: str, line: int, text: { type: 'string', description: 'the exact replacement for that line' } })
@@ -756,6 +775,7 @@ const arbiterQuestion = held => {
 // The run, wrapped so that an agent call that throws (a usage limit, an expired login) still ends with a
 // failed result carrying the state above. The body keeps its indentation to keep the diff readable.
 const main = async () => {
+const problem = argsProblem(A); if (problem) return result('failed', { stage: 'arguments', error: problem })
 // ---------- Review feedback: polish, then fix rounds on the threads, then the replies ----------
 if (A.feedback) {
   const R = A.revision || 1
