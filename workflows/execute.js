@@ -17,7 +17,7 @@ export const meta = {
 //   revision     the revision number
 //   head         for a revision: the branch's commit id before the revision
 //   replan       to re-plan a branch an earlier run built part of: { source, tasks, rulings, backlog, rerouted,
-//                open_findings, head }. source is 'paused' or 'failed' when the earlier run's
+//                open_findings, declined_raised, head }. source is 'paused' or 'failed' when the earlier run's
 //                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog
 //                and open_findings are empty); head is the branch's current commit. The old plan and the decision
 //                are files.previous_plan and files.decision. Each planned task comes back kept, revised, new or dropped,
@@ -934,15 +934,15 @@ ${fileRef('pr_body', 'read')}
 ## The Threads and What Happened
 
 ${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
-${pr_notes.length ? `\nNotes on the description from the reviewers:\n${pr_notes.map(n => `- ${n}`).join('\n')}\n` : ''}${declined_raised.length ? `${declinedSection(declined_raised)}Return the whole description with that heading in pr_body.\n` : ''}
-For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
+${pr_notes.length ? `\nNotes on the description from the reviewers:\n${pr_notes.map(n => `- ${n}`).join('\n')}\n` : ''}${declined_raised.length ? `${declinedSection(declined_raised)}These declined findings are not threads: write no reply for them, only the heading in the description.\n` : ''}
+For each item under "The Threads and What Happened", and for no other, write one reply of one or two lines, standing on its own, that starts with what happened:
 - "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
 - "Not changed: <the reason, concrete>." when the outcome is reply;
 - "Question: <what's unclear>." when the outcome is question.
-No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. Return the whole corrected description in pr_body, without the footer at its end (one is added for you), when the revision changed anything it says or a note above applies; otherwise return pr_body empty.`,
+No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. Return the whole corrected description in pr_body, without the footer at its end (one is added for you), when the revision changed anything it says, a note above applies or declined findings are listed above; otherwise return pr_body empty.`,
       { label: 'write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
     if (!w) return fail('write-up')
-    for (const x of w.replies) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
+    for (const x of w.replies.filter(x => rest.some(f => f.id === x.id))) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
     pr_body = w.pr_body ? withFooter(w.pr_body) : ''
   }
   return result('done', { pr_status: status, final_head: loop.head || head, revision: R, outcome, replies, pr_body, ...(polishState ? { polish: polishState } : {}) })

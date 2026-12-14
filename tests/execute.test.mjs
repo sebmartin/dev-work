@@ -1081,6 +1081,9 @@ test("a revision records a raised finding from its own re-review that was declin
     [key('Revision 2', 'raised')]: answering({ id: 'PR2-R1-1', fixed: false, reason: 'unrelated' }) })
   assert.deepEqual(result.declined_raised, [{ id: 'PR2-R1-1', text: 'n.js:1 x', reason: 'unrelated' }])   // PR2-2 is answered in its thread
   assert.match(prompt(key('Revision 2', 'write-up')), /Raised and declined[\s\S]*PR2-R1-1/)
+  assert.deepEqual(result.replies.map(r => r.id), ['PR2-1', 'PR2-2'])   // no reply for the declined re-review finding
+  assert.match(prompt(key('Revision 2', 'write-up')), /declined findings are not threads/)
+  assert.match(prompt(key('Revision 2', 'write-up')), /declined findings are listed above/)
 })
 test("a re-plan carries the earlier run's declined raised findings beside its own", async () => {
   const old = { id: 'T1-2', text: 'OLD-RAISED', reason: 'OLD-WHY' }

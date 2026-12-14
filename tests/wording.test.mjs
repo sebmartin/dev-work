@@ -44,3 +44,7 @@ test('a resume keeps the re-plan head and a revision re-run logs only new declin
   assert.match(SKILL, /never a fresh `git rev-parse HEAD`/)
   assert.match(SKILL, /not already listed \(same id and text\)/)
 })
+test('the resume passes the re-plan arguments saved at launch, and planned-design.md is written after staging', () => {
+  assert.match(SKILL, /replan-args\.json/)
+  assert.match(SKILL, /Once \*\*Staging the files\*\* has succeeded and just before launching, copy the design to the loop folder as `planned-design\.md`/)
+})
