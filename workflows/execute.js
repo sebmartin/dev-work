@@ -290,7 +290,10 @@ if (RP) {
   backlog.push(...RP.backlog.map(x => `before the re-plan: ${x}`))
   rerouted.push(...(RP.rerouted || []).map(x => `before the re-plan: ${x}`))
   openBefore.push(...RP.open_findings.map(x => `before the re-plan: ${x}`))
-  declined_raised.push(...(Array.isArray(RP.declined_raised) ? RP.declined_raised : []).filter(x => typeof x === 'object' && x !== null && !Array.isArray(x)))
+  // Ids restart every run, so an earlier run's decline is marked in its id, as the other carried lists are, and cannot collide with a new one.
+  const EARLIER = 'before the re-plan: '
+  declined_raised.push(...(Array.isArray(RP.declined_raised) ? RP.declined_raised : []).filter(x => typeof x === 'object' && x !== null && !Array.isArray(x))
+    .map(x => (String(x.id).startsWith(EARLIER) ? x : { ...x, id: `${EARLIER}${x.id}` })))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
 // A task counts as kept only if the earlier run's outcomes show the task it names in `from` built and reviewed
@@ -892,7 +895,7 @@ ${fmt(extra.raised.filter(f => f.disposition === 'edit'))}
 
 Make each edit as asked, answered change. These name no failure, so write no test for them. If one contradicts the design, answer reply and say why; if you can't tell what it asks, answer question. These are not re-reviewed.
 ` : ''}${items.some(f => !feedbackIds || !feedbackIds.has(f.id)) ? `
-Items whose id contains an R (such as PR${R}R1-1) came from a re-review of your own changes, not from a thread. Answer those change only: there is no thread to reply or ask in.
+Items whose id contains an R (such as PR${R}R1-1) came from a re-review of your own changes, not from a thread. Those have no thread to reply or ask in: answer each blocked one change. For a raised one, answer change when you fixed it, or reply with the reason when you decline it; that reason is recorded.
 ` : ''}
 If an item is wrong or would contradict the design, don't change code for it: answer reply and say why. If you can't tell what an item asks, answer question and say what is unclear. Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
 

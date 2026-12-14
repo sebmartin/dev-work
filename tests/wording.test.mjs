@@ -46,5 +46,12 @@ test('a resume keeps the re-plan head and a revision re-run logs only new declin
 })
 test('the resume passes the re-plan arguments saved at launch, and planned-design.md is written after staging', () => {
   assert.match(SKILL, /replan-args\.json/)
-  assert.match(SKILL, /Once \*\*Staging the files\*\* has succeeded and just before launching, copy the design to the loop folder as `planned-design\.md`/)
+  assert.match(SKILL, /Once \*\*Staging the files\*\* has succeeded and just before launching, remove the loop folder's `implementation-plan\.md` and copy the design to the loop folder as `planned-design\.md`/)
+})
+
+test('a re-plan removes the loop folder plan only after staging succeeds, and can fall back to a saved copy', () => {
+  const step2 = SKILL.split('\n').find(l => l.startsWith('2. Before anything else touches'))
+  assert.doesNotMatch(step2, /then remove the loop folder's `implementation-plan\.md`/)
+  assert.match(step2, /otherwise the highest `implementation-plan-<n>\.md`/)
+  assert.match(SKILL, /just before launching, remove the loop folder's `implementation-plan\.md`/)
 })
