@@ -14,7 +14,7 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(SKILL, /revision: <n>/)
   assert.match(README, /### Rounds/)
 })
-test('the plugin version is 0.6.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.6.0') })
+test('the plugin version is 0.7.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.7.0') })
 
 const WORKER = read('agents/worker.md')
 test('the worker never changes GitHub or a remote and returns what it produces', () => {
@@ -22,6 +22,20 @@ test('the worker never changes GitHub or a remote and returns what it produces',
   assert.match(WORKER, /What you produce, you return; publishing it is someone else's job\./)
 })
 test('a re-plan launch hands back the declined raised findings', () => {
-  assert.match(SKILL, /replan: \{[^}]*open_findings, declined_raised, decision, head \}/)
+  assert.match(SKILL, /replan: \{[^}]*open_findings, declined_raised, head \}/)
   assert.match(SKILL, /`open_findings` and `declined_raised` from `run-result\.json`/)
+})
+
+test('develop launches with paths and hashes, never document texts', () => {
+  for (const s of ['.dev-work/design.md', '.dev-work/pr-template.md', '.dev-work/previous-plan.md', '.dev-work/decision.md', '.dev-work/pr-body.md',
+    'git hash-object', 'gh pr view', '`robustness`', 'declined_raised', 'replan-decision.md', 'Staging the files']) assert.ok(SKILL.includes(s), s)
+  assert.doesNotMatch(SKILL, /the design artifact's text|`inputs`: for each staged input|the template's text|its text, verbatim, not a path|plan, tasks, rulings, backlog, rerouted, open_findings, decision/)
+  assert.match(SKILL, /never (by )?(a )?link/i)
+})
+test('develop stops on a design without exactly one valid Robustness line', () => {
+  assert.ok(SKILL.includes("grep -xE 'Robustness: (prototype|personal|production)'")); assert.match(SKILL, /does not pick a level/)
+})
+test('develop logs declined raised findings under Not fixed in this PR', () => { assert.ok(SKILL.includes('- [ ] Declined: <id>: <text> (<reason>)')) })
+test('the README describes the launch as paths', () => {
+  assert.doesNotMatch(README, /with the design's text|get the design's text/); assert.ok(README.includes('.dev-work/design.md')); assert.match(README, /Raised and declined/)
 })
