@@ -106,7 +106,7 @@ The disposition is set once, when the finding is first posted (or first reported
 
 ### The robustness level
 
-How much a finding matters depends on what the change is for. The design carries a line of its own, `Robustness: prototype`, `Robustness: personal` or `Robustness: production`, and `/dev-work:design` asks you to confirm it. With no design, or no such line, the level is `production`. Only a line that starts with `Robustness:` counts; the word in prose or backticks does not.
+How much a finding matters depends on what the change is for. The design carries a line of its own, `Robustness: prototype`, `Robustness: personal` or `Robustness: production`, and `/dev-work:design` asks you to confirm it. The develop skill reads that line and passes the level to the execute workflow as its `robustness` argument, which has no default. For a review, with no design or no such line, the level is `production`. Only a line that starts with `Robustness:` counts; the word in prose or backticks does not.
 
 Three routing tables turn severity and likelihood into a disposition. In each cell the columns are likely, plausible, remote.
 
