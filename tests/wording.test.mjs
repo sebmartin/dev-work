@@ -39,3 +39,8 @@ test('develop logs declined raised findings under Not fixed in this PR', () => {
 test('the README describes the launch as paths', () => {
   assert.doesNotMatch(README, /with the design's text|get the design's text/); assert.ok(README.includes('.dev-work/design.md')); assert.match(README, /Raised and declined/)
 })
+test('a resume keeps the re-plan head and a revision re-run logs only new declines', () => {
+  assert.ok(SKILL.includes('Replan head'))
+  assert.match(SKILL, /never a fresh `git rev-parse HEAD`/)
+  assert.match(SKILL, /not already listed \(same id and text\)/)
+})
