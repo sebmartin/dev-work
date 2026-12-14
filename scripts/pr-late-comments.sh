@@ -12,6 +12,7 @@
 # A login loses a trailing [bot]. On any failure it prints a one-line reason on stderr, nothing on stdout, and leaves
 # late.json as it was.
 #
+# The marker rule is in dev-work-mark.jq, shared with pr-snapshot.sh.
 # Same conventions as pr-snapshot.sh: only gh and git, and --jq programs that also run under standalone jq 1.6+.
 set -euo pipefail
 
@@ -48,18 +49,21 @@ call() {
 tagged() { { grep "^$1"$'\t' "$work/$2" || true; } | cut -f2-; }
 joined() { tagged "$1" "$2" | paste -sd, -; }
 lined() { tagged "$1" "$2" | sed '$!s/$/,/'; }
-# The last dev-work marker in a body, or null.
-MARK='([(.body // "") | scan("<!-- dev-work:(?:review|develop) [^>]*-->")] | last)'
+# The marker rule (dw_mark), the one pr-snapshot.sh loads, prepended to the --jq programs below.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+DW=$(<"$here/dev-work-mark.jq")
 LOGIN='(.user.login | if type == "string" then sub("\\[bot\\]$"; "") else null end)'
 
 # since is validated above, so it is safe inside the program.
 select_late='select(.created_at > "'"$since"'")'
 call review api "repos/$repo/pulls/$number/comments?since=$since" --paginate \
-  --jq '.[] | '"$select_late"' | "raw\t\(tojson)",
-    "meta\t\({ kind: "review", id, in_reply_to: (.in_reply_to_id // null), author: '"$LOGIN"', created_at, url: .html_url, mark: '"$MARK"' } | tojson)"'
+  --jq "$DW"'
+  .[] | '"$select_late"' | "raw\t\(tojson)",
+    "meta\t\({ kind: "review", id, in_reply_to: (.in_reply_to_id // null), author: '"$LOGIN"', created_at, url: .html_url, mark: dw_mark } | tojson)"'
 call issue api "repos/$repo/issues/$number/comments?since=$since" --paginate \
-  --jq '.[] | '"$select_late"' | "raw\t\(tojson)",
-    "meta\t\({ kind: "issue", id, in_reply_to: null, author: '"$LOGIN"', created_at, url: .html_url, mark: '"$MARK"' } | tojson)"'
+  --jq "$DW"'
+  .[] | '"$select_late"' | "raw\t\(tojson)",
+    "meta\t\({ kind: "issue", id, in_reply_to: null, author: '"$LOGIN"', created_at, url: .html_url, mark: dw_mark } | tojson)"'
 
 {
   printf '{"review_comments":[\n%s\n],\n"conversation":[\n%s\n]}\n' "$(lined raw review)" "$(lined raw issue)"

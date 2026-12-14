@@ -9,6 +9,8 @@
 #     "threads": [GraphQL thread nodes], "conversation": [REST issue comments] }.
 # On failure it prints a one-line reason on stderr, nothing on stdout, and leaves pr.json as it was.
 #
+# The marker rule is in dev-work-mark.jq, which pr-late-comments.sh loads too.
+#
 # It needs only gh and git: each --jq program prints one tab-tagged line per item (raw<TAB>json for pr.json,
 # meta<TAB>json for args, and a few more tags), and the lines are grouped by tag with grep, cut and paste.
 # Every --jq program also runs under standalone jq 1.6+, which tests/fixtures/fake-gh uses to stand in for gh.
@@ -63,12 +65,12 @@ json_str() {
   local s=${1//\\/\\\\}
   printf '"%s"' "${s//\"/\\\"}"
 }
-# The last dev-work marker in a body, or null.
-MARK='([(.body // "") | scan("<!-- dev-work:(?:review|develop) [^>]*-->")] | last)'
+# The marker rule (dw_mark, dw_mark_name), prepended to every --jq program that reads a marker.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+DW=$(<"$here/dev-work-mark.jq")
 
 # The time before the first read: review-wf's last step fetches the comments made after it.
 late_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 call view pr view "$number" --repo "$repo" \
   --json number,url,title,body,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,state \
@@ -86,10 +88,11 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     reviews(first:100, after:$endCursor){ nodes{ id author{login} body state commit{oid} submittedAt createdAt } pageInfo{ hasNextPage endCursor } }
   } }
-}' --jq '.data.repository.pullRequest.reviews.nodes[] | '"$MARK"' as $mark
+}' --jq "$DW"'
+  .data.repository.pullRequest.reviews.nodes[] | dw_mark as $mark
   | "raw\t\(tojson)",
     (if .state == "PENDING" then "pending\t1" else empty end),
-    (if ($mark // "") | startswith("<!-- dev-work:review ") then
+    (if ($mark != null and ($mark | dw_mark_name) == "dev-work:review") then
       "meta\t\({ author: .author.login, commit: .commit.oid, submitted_at: .submittedAt, created_at: .createdAt, mark: $mark } | tojson)",
       (if .submittedAt and .author.login then "round\t\(.submittedAt)\t\(.author.login)\t\(.commit.oid // "none")" else empty end)
     else empty end)'
@@ -102,10 +105,11 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     reviewThreads(first:100, after:$endCursor){ nodes{ id isResolved resolvedBy{login} path line comments(first:100){ nodes{ id author{login} body createdAt url } } } pageInfo{ hasNextPage endCursor } }
   } }
-}' --jq '.data.repository.pullRequest.reviewThreads.nodes[]
+}' --jq "$DW"'
+  .data.repository.pullRequest.reviewThreads.nodes[]
   | "raw\t\(tojson)",
     "meta\t\({ id, url: (.comments.nodes[0].url // ""), resolved: .isResolved, resolved_by: .resolvedBy.login,
-      comments: [.comments.nodes[] | { author: .author.login, created_at: .createdAt, mark: '"$MARK"' }] } | tojson)"'
+      comments: [.comments.nodes[] | { author: .author.login, created_at: .createdAt, mark: dw_mark }] } | tojson)"'
 
 call conversation api "repos/$repo/issues/$number/comments" --paginate --jq '.[] | "raw\t\(tojson)"'
 

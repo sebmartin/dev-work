@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { run as runReviewWf } from './review-wf-harness.mjs'
+import { MARKER_CASES } from './marker-cases.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SCRIPT = join(ROOT, 'scripts/pr-snapshot.sh')
@@ -26,7 +27,7 @@ const GIT_ENV = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_
 const at = n => new Date(Date.parse('2026-01-01T00:00:00Z') + n * 3600 * 1000).toISOString()
 const SUMMARY_MARK = '<!-- dev-work:review round=1 full=true verdict=needs_work auto_rounds_left=2 -->'
 const FINDING_MARK = '<!-- dev-work:review round=1 severity=robustness -->'
-const DEVELOP_MARK = '<!-- dev-work:develop round=1 status=pending_review -->'
+const DEVELOP_MARK = '<!-- dev-work:develop revision=1 status=pending_review -->'
 const gql = (key, nodes) => ({ data: { repository: { pullRequest: { [key]: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } } } })
 // Splits a list into n pages, in order.
 const paged = (items, n) => Array.from({ length: n }, (_, i) => items.slice(Math.ceil(items.length * i / n), Math.ceil(items.length * (i + 1) / n)))
@@ -308,4 +309,33 @@ t('the late-comments script prints nothing and fails when gh fails or an argumen
 t('the snapshot prints the late check with the time it started reading', () => {
   const args = argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb']))
   assert.match(args.late.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/); assert.match(args.late.command, /\/scripts\/pr-late-comments\.sh 7 o\/r \S+Z$/)
+})
+
+// Every table body, as review comments in one thread for the snapshot and as issue comments for the late script.
+const extractBoth = () => {
+  const nodes = MARKER_CASES.map((c, i) => ({ id: `C${i}`, author: { login: 'seb' }, body: c.body, createdAt: at(2), url: `https://github.com/o/r/pull/7#discussion_C${i}` }))
+  const s = setup({ threads: [[{ id: 'T1', isResolved: false, resolvedBy: null, path: 'h.js', line: 1, comments: { nodes } }]],
+    comments: [MARKER_CASES.map((c, i) => ({ id: 100 + i, user: { login: 'seb' }, body: c.body, created_at: at(4), html_url: `u${i}` }))] })
+  return { snap: argsOf(s.sh(['7', 'o/r', 'seb', 'seb'])).threads[0].comments.map(c => c.mark),
+    late: JSON.parse(s.late(['7', 'o/r', at(3)]).stdout).comments.map(c => c.mark) }
+}
+t('both scripts extract each body\'s marker as the shared table says', () => {
+  const { snap, late } = extractBoth()
+  assert.deepEqual(snap, MARKER_CASES.map(c => c.mark)); assert.deepEqual(late, MARKER_CASES.map(c => c.mark))
+})
+t('the two scripts extract the same marker from every body', () => { const { snap, late } = extractBoth(); assert.deepEqual(snap, late) })
+t('both scripts load the one marker definition and keep no pattern of their own', () => {
+  for (const f of [SCRIPT, LATE_SCRIPT]) { const src = readFileSync(f, 'utf8'); assert.match(src, /dev-work-mark\.jq/); assert.doesNotMatch(src, /dev-work:\(\?:/) }
+})
+t('a review written over several lines with tabs is still a round', () => {
+  const mark = '<!--\n\tdev-work:review  round=1\tfull=true verdict=needs_work\n auto_rounds_left=2 -->'
+  const args = argsOf(setup({ reviews: [[{ id: 'R1', author: { login: 'seb' }, body: `x\n${mark}`, state: 'COMMENTED', commit: { oid: '@OLD@' }, submittedAt: at(1), createdAt: at(1) }]] }).sh(['7', 'o/r', 'seb', 'seb']))
+  assert.equal(args.rounds.length, 1); assert.equal(args.rounds[0].mark, mark)
+})
+t('the reviewer classifies a multi-line develop reply from the snapshot as the one-line form', async () => {
+  const multi = '<!--\n dev-work:develop\trevision=1\r\n status=pending_review   answer=change\n-->'
+  const a = argsOf(setup({ replyBody: `Fixed.\n\n${multi}` }).sh(['7', 'o/r', 'seb', 'seb']))
+  const b = argsOf(setup({}).sh(['7', 'o/r', 'seb', 'seb']))
+  const [ra, rb] = [await runReviewWf(a), await runReviewWf(b)]
+  assert.deepEqual(ra.result.open, rb.result.open); assert.equal(ra.result.verdict, rb.result.verdict)
 })

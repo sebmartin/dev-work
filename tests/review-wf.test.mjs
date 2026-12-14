@@ -12,7 +12,7 @@ const iso = n => new Date(T0 + n * 3600 * 1000).toISOString()
 
 const rv = (n, d = 'blocked', k = 'defect', s = 'high', l = 'likely') => `<!-- dev-work:review round=${n} disposition=${d} kind=${k} severity=${s} likelihood=${l} -->`
 const rp = (n, state) => `<!-- dev-work:review round=${n} reply=${state} -->`
-const dv = (n, extra = '') => `<!-- dev-work:develop round=${n}${extra} -->`
+const dv = (n, extra = '') => `<!-- dev-work:develop revision=${n}${extra} -->`
 const pr1 = { pr: { head: sha('c'), base: sha('b'), files: ['a.js', 'b.js'], author: 'seb' }, since: null, rounds: [], threads: [],
   paths: { pr: '.dev-work/pr.json', design: '.dev-work/design.md' }, logins: ['seb'], reviewer: 'seb', codex: { available: true, reason: '' }, robustness: 'production',
   late: { at: iso(0), command: '/p/scripts/pr-late-comments.sh 7 o/r ' + iso(0) } }
@@ -338,6 +338,40 @@ test('every prompt names pr.json and the conversation is read from it', async ()
 // ---- Later rounds: the verifier ----
 const later = { ...pr1, since: sha('a'), rounds: [review(1, { full: true, at: 1, commit: sha('a') })],
   threads: [thread('T1', rv(1), [{ author: 'seb', mark: dv(1), at: 2 }])] }
+test("develop's marker counts only from the PR's author or the user's logins", async () => {
+  // own PR: a develop reply in a polish thread resolves it only when develop's
+  for (const [author, resolved] of [['seb', true], ['mallory', false]]) {
+    const t = thread('T1', rv(1, 'polish'), [{ author, at: 2, mark: dv(1, ' status=pending_review answer=change') }])
+    const { result } = await run({ ...later, threads: [t] })
+    assert.equal(result.review.resolve.includes('T1'), resolved, author)
+  }
+  // the opener's tag in the scout prompt, on the user's PR and on someone else's (pr.author alice)
+  const cases = [['seb', 'seb', 'develop'], ['seb', 'mallory', 'teammate'],
+    ['alice', 'alice', 'develop'], ['alice', 'seb', 'develop'], ['alice', 'mallory', 'teammate'], [null, null, 'teammate']]
+  for (const [prAuthor, author, tag] of cases) {
+    const { prompt } = await run({ ...pr1, pr: { ...pr1.pr, author: prAuthor }, threads: [thread('H1', dv(1), [], {}, author)] })
+    assert.match(prompt('scout'), new RegExp(`^- H1: ${tag}, open$`, 'm'), `${prAuthor} ${author}`)
+  }
+})
+test('an opening comment tag in agent text is posted as written and cannot hide the marker that follows it', async () => {
+  const { result } = await run(pr1, { 'lens-correctness': () => ({ findings: [rawF()] }), consolidator: () => ({ ...empty, findings: [f({ headline: 'H <!-- x', mechanism: 'the diff leaves <!-- open', failure_scenario: 'a <!--' })] }) })
+  const body = result.review.comments[0].body
+  assert.match(body, /leaves <!-- open/)
+  assert.doesNotMatch(body, /&lt;/)
+  assert.match(body, /<!-- dev-work:review round=1 disposition=blocked[^>]*-->$/)
+  assert.equal(body.match(/<!--[^<>]*-->/g).pop(), body.match(/<!-- dev-work:review[^>]*-->$/)[0])
+})
+test('a marked comment from another account is classified as without the marker', async () => {
+  const plain = await run({ ...pr1, threads: [thread('H1', null, [], {}, 'mallory')] })
+  const marked = await run({ ...pr1, threads: [thread('H1', dv(1), [], {}, 'mallory')] })
+  assert.equal(marked.prompt('scout').match(/^- H1: .*$/m)[0], plain.prompt('scout').match(/^- H1: .*$/m)[0])
+})
+test('a reviewer marker spread over lines is read like the one-line form', async () => {
+  const multi = '<!--\n\tdev-work:review   round=1\r\ndisposition=raised kind=defect severity=low likelihood=likely\n-->'
+  const one = rv(1, 'raised', 'defect', 'low', 'likely')
+  const a = await run({ ...later, threads: [thread('T1', multi, [])] }), b = await run({ ...later, threads: [thread('T1', one, [])] })
+  assert.deepEqual(a.result.open, b.result.open); assert.equal(a.result.verdict, b.result.verdict)
+})
 const userSaysLeaveIt = { ...later, threads: [thread('T1', rv(1), [{ author: 'seb', mark: null, at: 2 }])] }
 const v = (id, action, basis, evidence, reply) => ({ id, action, basis, evidence, reply })
 
@@ -966,6 +1000,23 @@ test('a raw finding the consolidator turned into polish is not also listed for l
 test('a polish suggestion is fenced past its backticks and dropped when it cannot be posted', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: 'a ```` b' }), pol({ path: 'elsewhere.js' }), pol({ start_line: 9, line: 4 })] }) })
   assert.equal(result.review.comments.length, 1); assert.match(result.review.comments[0].body, /^`{5}suggestion\n/m)
+})
+test('a polish replacement with an unclosed comment opener is posted as written and the marker still ends the body', async () => {
+  const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: '<!-- TODO' }), pol({ replacement: '<!-- a --> x' })] }) })
+  const [open, closed] = result.review.comments
+  assert.match(open.body, /```suggestion\n<!-- TODO\n```\n\n<!-- dev-work:review round=1 disposition=polish -->$/)
+  assert.doesNotMatch(closed.body, /\n-->\n/)
+  for (const c of [open, closed]) assert.equal(c.body.match(/<!--[^<>]*-->/g).pop(), '<!-- dev-work:review round=1 disposition=polish -->')
+})
+test('comment openers in a backlog headline, location, note or tracer reason stay as written and the summary marker is still read', async () => {
+  const { result } = await run({ ...pr1, robustness: 'personal' }, { consolidator: () => ({ ...empty, findings: [f({ severity: 'low', likelihood: 'plausible', headline: 'Template loses a stray `<!--` opener', location: 'a<!--.js:3' })] }) })
+  assert.match(result.review.body, /For later/)
+  assert.match(result.review.body, /`<!--` opener/)
+  assert.doesNotMatch(result.review.body, /&lt;/)
+  assert.match(result.review.body.match(/<!--[^<>]*-->/g).pop(), /^<!-- dev-work:review round=1 /)
+  const more = await run(laterArgs([]), { tracer: () => ({ findings: [], does_more: true, reason: 'adds a reader for <!-- dev-work markers', account: '' }) })
+  assert.match(more.result.review.body, /reader for <!-- dev-work markers/)
+  assert.match(more.result.review.body.match(/<!--[^<>]*-->/g).pop(), /^<!-- dev-work:review round=\d+ /)
 })
 test('a polish deletion is an empty suggestion block and a trailing newline adds no blank line', async () => {
   const { result } = await run(pr1, { consolidator: () => ({ ...empty, polish: [pol({ replacement: '' }), pol({ replacement: 'x\n' })] }) })
