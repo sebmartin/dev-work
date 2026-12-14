@@ -34,7 +34,7 @@ const defaults = {
   review: () => defaultsReview(),
   verify: () => ({ gaps: [] }),
   fix: p => ({ status: 'DONE', head_sha: sha('c'), summary: 'fixed', report: 'FIX-REPORT', red: 'not applicable: fix', items: [...p.matchAll(/^- (PR[\w-]+)/gm)].map(m => ({ id: m[1], answer: 'change', reason: 'fixed' })) }),
-  're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9][\w-]*) \(/gm)].map(m => ({ id: m[1], addressed: true, evidence: 'x.js:1' })), new_findings: [], out_of_scope: [] }),
+  're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9][\w-]*) \(/gm)].map(m => ({ id: m[1], addressed: true, evidence: 'x.js:1' })), new_findings: [], out_of_scope: [], pr_notes: [] }),
   'final-review': () => ({ summary: 'FINAL-SUMMARY', ready: 'Yes', findings: [], polish: [], pr_notes: [] }),
   'write-up': () => ({ title: 'PR-TITLE', body: 'PR-BODY' }),
   'revision-write-up': p => ({ replies: [...p.matchAll(/^- (PR[\w-]+): /gm)].map(m => ({ id: m[1], reply: 'done' })), pr_body: '' }),
@@ -1028,4 +1028,22 @@ test("every prompt given the description's path is told it is read-only and retu
 test('a revision on a pull request with an empty description runs', async () => {
   const { result } = await run({ ...round1, files: { ...round1.files, pr_body: file('pr_body', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391') } })
   assert.equal(result.status, 'done')
+})
+
+test("the re-reviewer returns pr_notes and never routes the pull request's text", async () => {
+  const { calls } = await run(start, oneFinding); const rr = calls.find(c => c.key === key(S1, 're-review r1'))
+  assert.ok(rr.opts.schema.required.includes('pr_notes'))
+  assert.match(rr.prompt, /never a finding and never out_of_scope/); assert.ok(rr.prompt.includes("pr_notes: a note for each place the pull request's text"))
+})
+test("a re-reviewer's note on the description reaches the write-up in a build", async () => {
+  const { result, prompt } = await run(start, { ...oneFinding, 're-review': p => ({ ...defaults['re-review'](p), pr_notes: ['RR-NOTE'] }) })
+  assert.equal(result.status, 'done'); assert.match(prompt(key('Write-up', 'write-up')), /RR-NOTE/)
+})
+test('a revision whose fix made the description untrue finishes done with the corrected text', async () => {
+  const { result, calls, prompt } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), {
+    're-review': p => ({ ...defaults['re-review'](p), pr_notes: ['The description says the flag defaults to on; the fix made it off.'] }),
+    'revision-write-up': p => ({ ...defaults['revision-write-up'](p), pr_body: 'CORRECTED' }) })
+  assert.equal(result.status, 'done'); assert.match(result.pr_body, /^CORRECTED/); assert.ok(!('question' in result))
+  assert.ok(!calls.some(c => ['raised', 'case', 'arbiter'].includes(c.name))); assert.deepEqual(result.backlog, [])
+  assert.match(prompt(key('Revision 2', 'write-up')), /the fix made it off/)
 })

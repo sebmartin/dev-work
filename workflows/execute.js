@@ -147,7 +147,7 @@ const ANSWERS = ['change', 'reply', 'question']
 const FEEDBACK_FIX = { ...IMPL, properties: { ...IMPL.properties, items: arr(obj({ id: str, answer: oneOf(ANSWERS), reason: str })) }, required: [...IMPL.required, 'items'] }
 const POLISHED = obj({ decisions: arr(obj({ id: str, accept: bool, reason: str })), head_sha: SHA, test_command: str })
 const POLISH_CHECK = obj({ commits: int, diff: str, test_exit: int, images: arr(obj({ id: str, text: str })) })
-const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING) })
+const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING), pr_notes: arr(str) })
 const FINAL = obj({ summary: str, ready: oneOf(['Yes', 'No', 'With fixes']), findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
 // A finding counts as addressed only with evidence: a bare "addressed" from a quick look doesn't close it.
 const closed = rr => new Set(rr.results.filter(r => r.addressed && (r.evidence || '').trim()).map(r => r.id))
@@ -540,7 +540,7 @@ Your review is read-only on this checkout. Do not mutate the working tree, the i
 
 ## Scope
 
-Your scope is the findings list and the fix diff. Verdict every finding. Inspect the fix diff for new problems the fix itself introduced. Don't re-review code the fix didn't touch: an issue you see entirely outside the fix diff goes in out_of_scope, reported the same way as a new finding.
+Your scope is the findings list and the fix diff. Verdict every finding. Inspect the fix diff for new problems the fix itself introduced. Don't re-review code the fix didn't touch: an issue you see entirely outside the fix diff goes in out_of_scope, reported the same way as a new finding. The pull request's title and description are not code: a place where they are stale or wrong is never a finding and never out_of_scope, and never a reason to stop; note it in pr_notes.
 
 A finding counts as addressed if the specific defect no longer exists, or if the report shows with evidence that it should not change. "Attempted" is not addressed.
 
@@ -554,7 +554,7 @@ ${FINDING_GUIDE}
 
 ## Output
 
-results: each finding's id, addressed true or false, and evidence: the file:line that shows it fixed, or the report's evidence that it should not change. A finding with no evidence stays open. new_findings: anything the fix itself broke or introduced, ids ${idPrefix}1, ${idPrefix}2 and so on, each with its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). out_of_scope: issues entirely outside the fix diff, in the same form, numbered on from new_findings.`
+results: each finding's id, addressed true or false, and evidence: the file:line that shows it fixed, or the report's evidence that it should not change. A finding with no evidence stays open. new_findings: anything the fix itself broke or introduced, ids ${idPrefix}1, ${idPrefix}2 and so on, each with its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). out_of_scope: issues entirely outside the fix diff, in the same form, numbered on from new_findings. ${PR_NOTES_ASK}`
 
 const branchReviewerPrompt = ({ planText, base, head }) => `You are a Senior Code Reviewer with expertise in software architecture, design patterns, and best practices. Your job is to review completed work against its design and plan and identify issues before it merges.
 
@@ -661,6 +661,7 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
       { label: `re-review r${round}`, schema: REREVIEW, model: 'sonnet', effort: 'medium' })
     if (!rr) return { open, head, reports, failed: `re-review r${round}` }
     // A finding counts as addressed only if the re-review says so: one it skips stays open.
+    pr_notes.push(...(rr.pr_notes || []))
     const addressed = closed(rr)
     const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], prefix)
     open = open.filter(f => !addressed.has(f.id)).concat(found.blocked)
@@ -906,12 +907,12 @@ ${fileRef('pr_body', 'read')}
 ## The Threads and What Happened
 
 ${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
-
+${pr_notes.length ? `\nNotes on the description from the reviewers:\n${pr_notes.map(n => `- ${n}`).join('\n')}\n` : ''}
 For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
 - "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
 - "Not changed: <the reason, concrete>." when the outcome is reply;
 - "Question: <what's unclear>." when the outcome is question.
-No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the revision changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
+No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. Return the whole corrected description in pr_body, without the footer at its end (one is added for you), when the revision changed anything it says or a note above applies; otherwise return pr_body empty.`,
       { label: 'write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
     if (!w) return fail('write-up')
     for (const x of w.replies) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
@@ -1228,6 +1229,7 @@ Return in report, per finding, what changed or why you declined it, the covering
     const rr = await ag(reReviewPrompt({ task: 'The whole branch, reviewed against the design and plan.', findings: fmt(finalOpen), reports: fix.report, fixBase, head: fix.head_sha, idPrefix: 'F-R-' }),
       { label: 're-review', schema: REREVIEW, model: 'sonnet', effort: 'medium' })
     if (!rr) return fail('re-review')
+    pr_notes.push(...(rr.pr_notes || []))
     const addressed = closed(rr)
     const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], 'final')
     finalOpen = finalOpen.filter(f => !addressed.has(f.id)).concat(found.blocked)

@@ -15,3 +15,9 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(README, /### Rounds/)
 })
 test('the plugin version is 0.6.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.6.0') })
+
+const WORKER = read('agents/worker.md')
+test('the worker never changes GitHub or a remote and returns what it produces', () => {
+  assert.match(WORKER, /Never change anything on GitHub or any other remote: no push, and no opening, editing, commenting on or closing anything\./)
+  assert.match(WORKER, /What you produce, you return; publishing it is someone else's job\./)
+})
