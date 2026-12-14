@@ -145,6 +145,9 @@ const IMPL = obj({
 const REVIEW = obj({ spec_verdict: { type: 'string', enum: ['pass', 'fail'] }, cannot_verify: arr(str), quality_verdict: { type: 'string', enum: ['Approved', 'Needs fixes'] }, findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
 const ANSWERS = ['change', 'reply', 'question']
 const FEEDBACK_FIX = { ...IMPL, properties: { ...IMPL.properties, items: arr(obj({ id: str, answer: oneOf(ANSWERS), reason: str })) }, required: [...IMPL.required, 'items'] }
+// A raised finding is fixed or declined; the fixer says which for each one, so a decline is recorded with its reason.
+const RAISED_ANSWERS = arr(obj({ id: str, fixed: bool, reason: str }))
+const FIX = { ...IMPL, properties: { ...IMPL.properties, raised_answers: RAISED_ANSWERS }, required: [...IMPL.required, 'raised_answers'] }
 const POLISHED = obj({ decisions: arr(obj({ id: str, accept: bool, reason: str })), head_sha: SHA, test_command: str })
 const POLISH_CHECK = obj({ commits: int, diff: str, test_exit: int, images: arr(obj({ id: str, text: str })) })
 const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING), pr_notes: arr(str) })
@@ -233,8 +236,10 @@ const fmt = fs => fs.map(f => {
 // The replacement is fenced past any run of backticks in it, so it reaches the implementer exactly.
 const fenced = text => { const f = '`'.repeat(Math.max(3, ...(String(text).match(/`+/g) || []).map(r => r.length + 1))); return `${f}\n${text}\n${f}` }
 const polishLines = ps => ps.map(p => `- Polish ${p.file}:${p.line}: replace that line with exactly:\n${fenced(p.text)}`).join('\n')
+// The write-up's section on raised findings an agent declined; empty when none were.
+const declinedSection = list => list.length ? `\nRaised findings an agent declined (put them in the description under a short heading of their own, "Raised and declined", one line each with its reason):\n${list.map(d => `- ${d.id}: ${d.text} Declined: ${d.reason}`).join('\n')}\n` : ''
 const unreviewed = ({ raised, polish }) => !(raised.length || polish.length) ? ''
-  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}`
+  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}${raised.length ? '\nReturn in raised_answers one entry for each finding above that is not polish: its id, fixed true or false, and for one you did not fix, the reason in a sentence.' : ''}`
 const same = (a, b) => !!a && !!b && a === b
 
 const rulings = []
@@ -243,6 +248,17 @@ const rulings = []
 // open when the run paused or failed. openBefore: what was open when the run before a re-plan ended; the planner
 // sees it, and it is carried only by a run that pauses or fails again, so a done run never lists it as open.
 const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = [], openBefore = []
+// Raised findings that an agent declined or left unanswered: { id, text, reason }. Polish is not recorded. A re-plan carries the list.
+const declined_raised = []
+// Records the raised findings the answers do not say were fixed. Answers for other ids are ignored.
+const recordRaised = (raised, answers) => {
+  const said = new Map((Array.isArray(answers) ? answers : []).map(a => [a && a.id, a]))
+  for (const f of raised || []) {
+    const a = said.get(f.id)
+    if (!a) declined_raised.push({ id: f.id, text: f.text, reason: 'no answer given' })
+    else if (a.fixed !== true) declined_raised.push({ id: f.id, text: f.text, reason: (typeof a.reason === 'string' && a.reason.trim()) || 'no reason given' })
+  }
+}
 const rule = (...lines) => rulings.push(...lines)
 // Sets each finding's disposition once, from its severity and likelihood at this design's level, and records the
 // ones that leave the run. Returns those the run still acts on.
@@ -274,6 +290,7 @@ if (RP) {
   backlog.push(...RP.backlog.map(x => `before the re-plan: ${x}`))
   rerouted.push(...(RP.rerouted || []).map(x => `before the re-plan: ${x}`))
   openBefore.push(...RP.open_findings.map(x => `before the re-plan: ${x}`))
+  declined_raised.push(...(Array.isArray(RP.declined_raised) ? RP.declined_raised : []).filter(x => typeof x === 'object' && x !== null && !Array.isArray(x)))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
 // A task counts as kept only if the earlier run's outcomes show the task it names in `from` built and reviewed
@@ -315,7 +332,7 @@ const result = (status, extra = {}) => {
   if (openNow && (status === 'failed' || status === 'paused')) recordOpen(openNow.prefix, openNow.items, status)
   openNow = null
   const open = status === 'failed' || status === 'paused' ? [...openBefore, ...open_findings] : open_findings
-  const obj = { status, head: branchHead, plan: planText, tasks, rulings, backlog, dropped, rerouted, pr_notes, open_findings: open,
+  const obj = { status, head: branchHead, plan: planText, tasks, rulings, backlog, dropped, rerouted, pr_notes, declined_raised, open_findings: open,
     ...(RP && plan ? { replan_counts: replanCounts() } : {}), ...extra }
   return { ...obj, report: reportOf(obj) }
 }
@@ -631,17 +648,20 @@ Write every decision as "Ruling: <what you decided>; why: <why>; cost if wrong: 
 const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt, task, constraints, focus, idPrefix, prefix, onRound, track = () => {}, answers = null, feedbackIds = null }) => {
   const reports = []
   let extra = { raised, polish }
+  let raisedGiven = []
   const show = () => track(open.concat(extra.raised))
   show()
   for (let round = 1; (open.length || (answers && round === 1 && extra.raised.length)) && round <= CAP; round++) {
     const fixBase = head, fixModel = round <= 3 ? model : up(model)
     const given = open.concat(extra.raised)
-    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `fix r${round}`, schema: answers ? FEEDBACK_FIX : IMPL, model: fixModel, effort: effort(fixModel) })
+    raisedGiven = extra.raised
+    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `fix r${round}`, schema: answers ? FEEDBACK_FIX : FIX, model: fixModel, effort: effort(fixModel) })
     if (!fix) return { open, head, reports, failed: `fix r${round}` }
     extra = { raised: [], polish: [] }
     head = branchHead = fix.head_sha
     reports.push(`Fix round ${round}:\n${fix.report}`)
     show()
+    if (!answers) recordRaised(raisedGiven, fix.raised_answers)
     // A revision's fixer answers each item: one answered with a reply or a question leaves the loop, and an
     // item it does not mention counts as a change. Only changes are re-reviewed.
     if (answers) {
@@ -655,6 +675,12 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
         if (threaded(f)) answers[f.id] = { answer: a, reason: i ? i.reason : '' }
       }
       open = open.filter(f => !threaded(f) || answers[f.id].answer === 'change')
+      // A raised finding from the run's own re-review has no thread: its answer is recorded here.
+      for (const f of raisedGiven) if (!threaded(f)) {
+        const i = said.get(f.id)
+        if (!i) declined_raised.push({ id: f.id, text: f.text, reason: 'no answer given' })
+        else if (i.answer !== 'change') declined_raised.push({ id: f.id, text: f.text, reason: (typeof i.reason === 'string' && i.reason.trim()) || 'no reason given' })
+      }
       if (!open.length) { show(); onRound(round); continue }
     }
     const rr = await ag(reReviewPrompt({ task, constraints, focus, findings: fmt(open), reports: reports.join('\n\n'), fixBase, head, idPrefix: `${idPrefix}R${round}-` }),
@@ -677,9 +703,10 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
 // Raised findings and polish no fix round took: one implementer call fixes or declines them, with no re-review.
 const fixRaised = async (extra, prompt, model = 'sonnet') => {
   if (!extra.raised.length && !extra.polish.length) return { report: '' }
-  const r = await ag(prompt(unreviewed(extra)), { label: 'raised', schema: IMPL, model, effort: effort(model) })
+  const r = await ag(prompt(unreviewed(extra)), { label: 'raised', schema: FIX, model, effort: effort(model) })
   if (!r) return { failed: 'raised' }
   branchHead = r.head_sha
+  recordRaised(extra.raised, r.raised_answers)
   return { head: r.head_sha, report: r.report }
 }
 const raisedPrompt = context => list => `${context} Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
@@ -907,7 +934,7 @@ ${fileRef('pr_body', 'read')}
 ## The Threads and What Happened
 
 ${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
-${pr_notes.length ? `\nNotes on the description from the reviewers:\n${pr_notes.map(n => `- ${n}`).join('\n')}\n` : ''}
+${pr_notes.length ? `\nNotes on the description from the reviewers:\n${pr_notes.map(n => `- ${n}`).join('\n')}\n` : ''}${declined_raised.length ? `${declinedSection(declined_raised)}Return the whole description with that heading in pr_body.\n` : ''}
 For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
 - "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
 - "Not changed: <the reason, concrete>." when the outcome is reply;
@@ -1220,9 +1247,10 @@ ${rulings.join('\n') || '(none)'}
 ${[finalOpen.length ? `Fix these; each is re-reviewed:\n${fmt(finalOpen)}` : '', unreviewed(finalExtra)].filter(Boolean).join('\n\n')}
 
 Return in report, per finding, what changed or why you declined it, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish.`,
-    { label: 'fix', schema: IMPL, model: 'sonnet', effort: 'medium' })
+    { label: 'fix', schema: FIX, model: 'sonnet', effort: 'medium' })
   if (!fix) return fail('fix')
   lastHead = branchHead = fix.head_sha
+  recordRaised(finalExtra.raised, fix.raised_answers)
   finalFix = fix.report
   setOpen('final', finalOpen)
   if (finalOpen.length) {
@@ -1287,6 +1315,7 @@ Final review: ${final.summary}
 ${finalFix ? `\nFinal fix:\n${finalFix}\n` : ''}
 Notes on the PR text (where the reviewers found the description or title stale):
 ${pr_notes.join('\n') || '(none)'}
+${declinedSection(declined_raised)}
 
 Fill in the template, writing for a reviewer's time:
 - Aim for about 300 words. Leave out any section that would be empty; never write "None".

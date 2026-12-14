@@ -33,7 +33,8 @@ const defaults = {
   implement: (p, k) => ({ status: 'DONE', head_sha: stepOf(k) === 1 ? sha('a') : sha('b'), summary: 'ok', report: `REPORT-OF-implement-${stepOf(k)}`, red: `RED-OF-implement-${stepOf(k)}` }),
   review: () => defaultsReview(),
   verify: () => ({ gaps: [] }),
-  fix: p => ({ status: 'DONE', head_sha: sha('c'), summary: 'fixed', report: 'FIX-REPORT', red: 'not applicable: fix', items: [...p.matchAll(/^- (PR[\w-]+)/gm)].map(m => ({ id: m[1], answer: 'change', reason: 'fixed' })) }),
+  fix: p => ({ status: 'DONE', head_sha: sha('c'), summary: 'fixed', report: 'FIX-REPORT', red: 'not applicable: fix', items: [...p.matchAll(/^- (PR[\w-]+)/gm)].map(m => ({ id: m[1], answer: 'change', reason: 'fixed' })),
+    raised_answers: [...p.matchAll(/^- ([\w-]+) \(raised/gm)].map(m => ({ id: m[1], fixed: true, reason: '' })) }),
   're-review': p => ({ results: [...p.matchAll(/^- ([A-Z0-9][\w-]*) \(/gm)].map(m => ({ id: m[1], addressed: true, evidence: 'x.js:1' })), new_findings: [], out_of_scope: [], pr_notes: [] }),
   'final-review': () => ({ summary: 'FINAL-SUMMARY', ready: 'Yes', findings: [], polish: [], pr_notes: [] }),
   'write-up': () => ({ title: 'PR-TITLE', body: 'PR-BODY' }),
@@ -1046,4 +1047,50 @@ test('a revision whose fix made the description untrue finishes done with the co
   assert.equal(result.status, 'done'); assert.match(result.pr_body, /^CORRECTED/); assert.ok(!('question' in result))
   assert.ok(!calls.some(c => ['raised', 'case', 'arbiter'].includes(c.name))); assert.deepEqual(result.backlog, [])
   assert.match(prompt(key('Revision 2', 'write-up')), /the fix made it off/)
+})
+
+const raisedT = F({ id: 'T1-2', severity: 'low', likelihood: 'likely', text: 'y.js:2 typo' })
+const answering = (...as) => p => ({ ...defaults.fix(p), raised_answers: as })
+test('a task with blocked and raised findings records the raised one its fixer declined', async () => {
+  const { result } = await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: [F(), raisedT], polish: [{ file: 'a.js', line: 1, text: 'x' }] }),
+    [key(S1, 'fix r1')]: answering({ id: 'T1-2', fixed: false, reason: 'out of scope' }, { id: 'T9-9', fixed: false, reason: 'x' }) })
+  assert.deepEqual(result.declined_raised, [{ id: 'T1-2', text: 'y.js:2 typo', reason: 'out of scope' }])
+})
+test('a task with raised findings only records a decline and a missing answer, not a fix', async () => {
+  const two = [raisedT, F({ id: 'T1-3', severity: 'low', likelihood: 'likely', text: 'z.js:3 name' }), F({ id: 'T1-4', severity: 'low', likelihood: 'likely', text: 'w.js:4 log' })]
+  const { result, prompt } = await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: two }),
+    [key(S1, 'raised')]: answering({ id: 'T1-2', fixed: true, reason: '' }, { id: 'T1-3', fixed: false, reason: 'wrong' }) })
+  assert.match(prompt(key(S1, 'raised')), /Return in raised_answers one entry for each finding above that is not polish/)
+  assert.deepEqual(result.declined_raised.map(d => [d.id, d.reason]), [['T1-3', 'wrong'], ['T1-4', 'no answer given']])
+})
+test('raised answers for polish or unknown ids are ignored and a missing fixed counts as declined', async () => {
+  const { result } = await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT], polish: [{ file: 'a.js', line: 1, text: 'x' }] }),
+    [key(S1, 'raised')]: answering({ id: 'a.js:1', fixed: false, reason: 'p' }, { id: 'T1-2', reason: '' }) })
+  assert.deepEqual(result.declined_raised, [{ id: 'T1-2', text: 'y.js:2 typo', reason: 'no reason given' }])
+})
+test('the final review records a declined raised finding and the write-up lists it', async () => {
+  const { result, prompt } = await run(start, { 'final-review': () => ({ summary: 'S', ready: 'With fixes', findings: [F({ id: 'F-1', severity: 'low', likelihood: 'likely', text: 'q.js:1 odd' })], polish: [], pr_notes: [] }),
+    [key('Final review', 'fix')]: answering({ id: 'F-1', fixed: false, reason: 'needs a design change' }) })
+  assert.deepEqual(result.declined_raised, [{ id: 'F-1', text: 'q.js:1 odd', reason: 'needs a design change' }])
+  assert.match(prompt(key('Write-up', 'write-up')), /Raised and declined[\s\S]*- F-1: q\.js:1 odd Declined: needs a design change/)
+})
+test("a revision records a raised finding from its own re-review that was declined, and its write-up lists it", async () => {
+  const { result, prompt } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'raised', text: 'r' }]), {
+    [key('Revision 2', 'fix r1')]: p => ({ ...defaults.fix(p), items: [{ id: 'PR2-1', answer: 'change', reason: '' }, { id: 'PR2-2', answer: 'reply', reason: 'thread' }] }),
+    're-review': p => ({ ...defaults['re-review'](p), out_of_scope: [F({ id: 'PR2-R1-1', severity: 'low', likelihood: 'likely', text: 'n.js:1 x' })] }),
+    [key('Revision 2', 'raised')]: answering({ id: 'PR2-R1-1', fixed: false, reason: 'unrelated' }) })
+  assert.deepEqual(result.declined_raised, [{ id: 'PR2-R1-1', text: 'n.js:1 x', reason: 'unrelated' }])   // PR2-2 is answered in its thread
+  assert.match(prompt(key('Revision 2', 'write-up')), /Raised and declined[\s\S]*PR2-R1-1/)
+})
+test("a re-plan carries the earlier run's declined raised findings beside its own", async () => {
+  const old = { id: 'T1-2', text: 'OLD-RAISED', reason: 'OLD-WHY' }
+  const { result, prompt } = await run({ ...replanArgs, replan: { ...replanArgs.replan, declined_raised: [old] } }, { plan: replanned,
+    [key(RS1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT] }), [key(RS1, 'raised')]: answering({ id: 'T1-2', fixed: false, reason: 'new' }) })
+  assert.deepEqual(result.declined_raised, [old, { id: 'T1-2', text: 'y.js:2 typo', reason: 'new' }])
+  assert.match(prompt(key('Write-up', 'write-up')), /OLD-RAISED/)
+})
+test('with nothing declined the list is empty and the write-up is not asked for the heading', async () => {
+  const { result, prompt } = await run(start)
+  assert.deepEqual(result.declined_raised, []); assert.doesNotMatch(prompt(key('Write-up', 'write-up')), /Raised and declined/)
+  assert.ok('declined_raised' in (await run(start, { [key(S2, 'review')]: () => null })).result)
 })
