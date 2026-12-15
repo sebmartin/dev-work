@@ -8,6 +8,9 @@ test('develop logs declined raised findings only from a done result', () => {
   assert.match(SKILL, /only from a result whose status is `done`/i)
   assert.doesNotMatch(SKILL, /Whenever develop saves a result|before the re-plan: `, so it never|add them when the revision pauses/)
 })
+test('develop does not log twice a decline carried from an earlier done result', () => {
+  assert.match(SKILL, /skipping the `earlier_run: true` entries when the re-plan's `source` was `done`/)
+})
 test('develop says revision for its own turn on feedback', () => {
   for (const [name, text] of [['SKILL', SKILL], ['README', README]]) {
     assert.doesNotMatch(text, /review round <n>|dev-work:develop round=|Paused in review round|paused review round/i, name)
