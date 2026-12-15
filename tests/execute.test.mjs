@@ -1102,15 +1102,17 @@ test("a re-plan marks the carried declines as earlier and keeps same-id declines
   const { result, prompt } = await run({ ...replanArgs, replan: { ...replanArgs.replan, declined_raised: [old] } }, { plan: replanned,
     [key(RS1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT] }), [key(RS1, 'raised')]: answering({ id: 'T1-2', fixed: false, reason: 'new' }) })
   assert.equal(result.declined_raised.length, 2)
-  assert.equal(result.declined_raised[0].id, 'before the re-plan: T1-2')
+  assert.equal(result.declined_raised[0].id, 'T1-2')
+  assert.equal(result.declined_raised[0].earlier_run, true)
   assert.equal(result.declined_raised[1].id, 'T1-2')
-  assert.match(prompt(key('Write-up', 'write-up')), /- before the re-plan: T1-2: OLD-RAISED/)
+  assert.ok(!result.declined_raised[1].earlier_run)
+  assert.match(prompt(key('Write-up', 'write-up')), /- T1-2 \(from the earlier run\): OLD-RAISED/)
 })
 test("a re-plan carries the earlier run's declined raised findings beside its own", async () => {
   const old = { id: 'T1-2', text: 'OLD-RAISED', reason: 'OLD-WHY' }
   const { result, prompt } = await run({ ...replanArgs, replan: { ...replanArgs.replan, declined_raised: [old] } }, { plan: replanned,
     [key(RS1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT] }), [key(RS1, 'raised')]: answering({ id: 'T1-2', fixed: false, reason: 'new' }) })
-  assert.deepEqual(result.declined_raised, [{ ...old, id: 'before the re-plan: T1-2' }, { id: 'T1-2', text: 'y.js:2 typo', reason: 'new' }])
+  assert.deepEqual(result.declined_raised, [{ ...old, earlier_run: true }, { id: 'T1-2', text: 'y.js:2 typo', reason: 'new' }])
   assert.match(prompt(key('Write-up', 'write-up')), /OLD-RAISED/)
 })
 test('with nothing declined the list is empty and the write-up is not asked for the heading', async () => {

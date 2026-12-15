@@ -237,7 +237,7 @@ const fmt = fs => fs.map(f => {
 const fenced = text => { const f = '`'.repeat(Math.max(3, ...(String(text).match(/`+/g) || []).map(r => r.length + 1))); return `${f}\n${text}\n${f}` }
 const polishLines = ps => ps.map(p => `- Polish ${p.file}:${p.line}: replace that line with exactly:\n${fenced(p.text)}`).join('\n')
 // The write-up's section on raised findings an agent declined; empty when none were.
-const declinedSection = list => list.length ? `\nRaised findings an agent declined (put them in the description under a short heading of their own, "Raised and declined", one line each with its reason):\n${list.map(d => `- ${d.id}: ${d.text} Declined: ${d.reason}`).join('\n')}\n` : ''
+const declinedSection = list => list.length ? `\nRaised findings an agent declined (put them in the description under a short heading of their own, "Raised and declined", one line each with its reason):\n${list.map(d => `- ${d.id}${d.earlier_run ? ' (from the earlier run)' : ''}: ${d.text} Declined: ${d.reason}`).join('\n')}\n` : ''
 const unreviewed = ({ raised, polish }) => !(raised.length || polish.length) ? ''
   : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}${raised.length ? '\nReturn in raised_answers one entry for each finding above that is not polish: its id, fixed true or false, and for one you did not fix, the reason in a sentence.' : ''}`
 const same = (a, b) => !!a && !!b && a === b
@@ -290,10 +290,9 @@ if (RP) {
   backlog.push(...RP.backlog.map(x => `before the re-plan: ${x}`))
   rerouted.push(...(RP.rerouted || []).map(x => `before the re-plan: ${x}`))
   openBefore.push(...RP.open_findings.map(x => `before the re-plan: ${x}`))
-  // Ids restart every run, so an earlier run's decline is marked in its id, as the other carried lists are, and cannot collide with a new one.
-  const EARLIER = 'before the re-plan: '
+  // Ids restart every run, so a carried decline is marked with a field, and keeps its own id.
   declined_raised.push(...(Array.isArray(RP.declined_raised) ? RP.declined_raised : []).filter(x => typeof x === 'object' && x !== null && !Array.isArray(x))
-    .map(x => (String(x.id).startsWith(EARLIER) ? x : { ...x, id: `${EARLIER}${x.id}` })))
+    .map(x => ({ ...x, earlier_run: true })))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
 // A task counts as kept only if the earlier run's outcomes show the task it names in `from` built and reviewed

@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs'
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
 const SKILL = read('skills/develop/SKILL.md'), README = read('README.md')
+test('develop logs declined raised findings only from a done result', () => {
+  assert.match(SKILL, /only from a result whose status is `done`/i)
+  assert.doesNotMatch(SKILL, /Whenever develop saves a result|before the re-plan: `, so it never|add them when the revision pauses/)
+})
 test('develop says revision for its own turn on feedback', () => {
   for (const [name, text] of [['SKILL', SKILL], ['README', README]]) {
     assert.doesNotMatch(text, /review round <n>|dev-work:develop round=|Paused in review round|paused review round/i, name)
@@ -39,10 +43,10 @@ test('develop logs declined raised findings under Not fixed in this PR', () => {
 test('the README describes the launch as paths', () => {
   assert.doesNotMatch(README, /with the design's text|get the design's text/); assert.ok(README.includes('.dev-work/design.md')); assert.match(README, /Raised and declined/)
 })
-test('a resume keeps the re-plan head and a revision re-run logs only new declines', () => {
+test('a resume keeps the re-plan head and declines are logged only from a done result', () => {
   assert.ok(SKILL.includes('Replan head'))
   assert.match(SKILL, /never a fresh `git rev-parse HEAD`/)
-  assert.match(SKILL, /not already listed \(same id and text\)/)
+  assert.match(SKILL, /a paused revision.s are not logged/)
 })
 test('the resume passes the re-plan arguments saved at launch, and planned-design.md is written after staging', () => {
   assert.match(SKILL, /replan-args\.json/)
