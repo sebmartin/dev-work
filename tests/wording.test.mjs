@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs'
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
 const SKILL = read('skills/develop/SKILL.md'), README = read('README.md')
-test('develop logs declined raised findings only from a done result', () => {
-  assert.match(SKILL, /only from a result whose status is `done`/i)
-  assert.doesNotMatch(SKILL, /Whenever develop saves a result|before the re-plan: `, so it never|add them when the revision pauses/)
-})
-test('develop does not log twice a decline carried from an earlier done result', () => {
-  assert.match(SKILL, /skipping the `earlier_run: true` entries when the re-plan's `source` was `done`/)
+test('develop logs declines in one place, by key, from every saved result', () => {
+  assert.equal((SKILL.match(/skipping any entry whose `<key>` is already in the log/g) || []).length, 1)
+  assert.match(SKILL, /for every result saved, whatever its status/)
+  assert.doesNotMatch(SKILL, /only from a result whose status is `done`|skipping the `earlier_run: true` entries|are not logged|never from a paused or failed/i)
+  assert.match(SKILL, /- `run_tag`: the launch time in UTC/)
+  assert.match(SKILL, /`run_tag` being the log's `Run tag` line, never a new one/)
+  assert.match(SKILL, /Declined: <key>: <text> \(<reason>\)/)
 })
 test('develop says revision for its own turn on feedback', () => {
   for (const [name, text] of [['SKILL', SKILL], ['README', README]]) {
@@ -42,14 +43,15 @@ test('develop launches with paths and hashes, never document texts', () => {
 test('develop stops on a design without exactly one valid Robustness line', () => {
   assert.ok(SKILL.includes("grep -xE 'Robustness: (prototype|personal|production)'")); assert.match(SKILL, /does not pick a level/)
 })
-test('develop logs declined raised findings under Not fixed in this PR', () => { assert.ok(SKILL.includes('- [ ] Declined: <id>: <text> (<reason>)')) })
+test('develop logs declined raised findings under Not fixed in this PR', () => { assert.ok(SKILL.includes('- [ ] Declined: <key>: <text> (<reason>)')) })
 test('the README describes the launch as paths', () => {
   assert.doesNotMatch(README, /with the design's text|get the design's text/); assert.ok(README.includes('.dev-work/design.md')); assert.match(README, /Raised and declined/)
 })
-test('a resume keeps the re-plan head and declines are logged only from a done result', () => {
+test('a resume keeps the re-plan head and a paused revision keeps its declines for the log', () => {
   assert.ok(SKILL.includes('Replan head'))
   assert.match(SKILL, /never a fresh `git rev-parse HEAD`/)
-  assert.match(SKILL, /a paused revision.s are not logged/)
+  assert.doesNotMatch(SKILL, /a paused revision.s are not logged|holds them again/)
+  for (const form of [/files: \{ design, pr_template, previous_plan, decision\? \}, robustness, run_tag/, /files: \{ design, pr_body \}, robustness, run_tag/]) assert.match(SKILL, form)
 })
 test('the resume passes the re-plan arguments saved at launch, and planned-design.md is written after staging', () => {
   assert.match(SKILL, /replan-args\.json/)

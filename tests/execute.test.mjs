@@ -66,7 +66,8 @@ const AT = name => `${BT}${PATHS[name]}${BT} (version ${BT}${H[name]}${BT})`
 const INPUTS_LINE = `Input files, if any, are in .dev-work/inputs/; the design, ${AT('design')}, says what each one is.`
 // The first line holding s that is not the inputs sentence, which names the design too.
 const lineWith = (p, s) => p.split('\n').find(l => l.includes(s) && !l.includes('.dev-work/inputs/')) || ''
-const start = { base: BASE,
+const TAG = '20261218T0242Z'
+const start = { base: BASE, run_tag: TAG,
   files: { design: file('design'), pr_template: file('pr_template') }, robustness: 'production' }
 const revisionFiles = { design: file('design'), pr_body: file('pr_body') }
 const replanFiles = { design: file('design'), pr_template: file('pr_template'), previous_plan: file('previous_plan') }
@@ -1054,7 +1055,7 @@ const answering = (...as) => p => ({ ...defaults.fix(p), raised_answers: as })
 test('a task with blocked and raised findings records the raised one its fixer declined', async () => {
   const { result } = await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: [F(), raisedT], polish: [{ file: 'a.js', line: 1, text: 'x' }] }),
     [key(S1, 'fix r1')]: answering({ id: 'T1-2', fixed: false, reason: 'out of scope' }, { id: 'T9-9', fixed: false, reason: 'x' }) })
-  assert.deepEqual(result.declined_raised, [{ id: 'T1-2', text: 'y.js:2 typo', reason: 'out of scope' }])
+  assert.deepEqual(result.declined_raised, [{ key: `${TAG}/T1-2`, id: 'T1-2', text: 'y.js:2 typo', reason: 'out of scope' }])
 })
 test('a task with raised findings only records a decline and a missing answer, not a fix', async () => {
   const two = [raisedT, F({ id: 'T1-3', severity: 'low', likelihood: 'likely', text: 'z.js:3 name' }), F({ id: 'T1-4', severity: 'low', likelihood: 'likely', text: 'w.js:4 log' })]
@@ -1066,12 +1067,12 @@ test('a task with raised findings only records a decline and a missing answer, n
 test('raised answers for polish or unknown ids are ignored and a missing fixed counts as declined', async () => {
   const { result } = await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT], polish: [{ file: 'a.js', line: 1, text: 'x' }] }),
     [key(S1, 'raised')]: answering({ id: 'a.js:1', fixed: false, reason: 'p' }, { id: 'T1-2', reason: '' }) })
-  assert.deepEqual(result.declined_raised, [{ id: 'T1-2', text: 'y.js:2 typo', reason: 'no reason given' }])
+  assert.deepEqual(result.declined_raised, [{ key: `${TAG}/T1-2`, id: 'T1-2', text: 'y.js:2 typo', reason: 'no reason given' }])
 })
 test('the final review records a declined raised finding and the write-up lists it', async () => {
   const { result, prompt } = await run(start, { 'final-review': () => ({ summary: 'S', ready: 'With fixes', findings: [F({ id: 'F-1', severity: 'low', likelihood: 'likely', text: 'q.js:1 odd' })], polish: [], pr_notes: [] }),
     [key('Final review', 'fix')]: answering({ id: 'F-1', fixed: false, reason: 'needs a design change' }) })
-  assert.deepEqual(result.declined_raised, [{ id: 'F-1', text: 'q.js:1 odd', reason: 'needs a design change' }])
+  assert.deepEqual(result.declined_raised, [{ key: `${TAG}/F-1`, id: 'F-1', text: 'q.js:1 odd', reason: 'needs a design change' }])
   assert.match(prompt(key('Write-up', 'write-up')), /Raised and declined[\s\S]*- F-1: q\.js:1 odd Declined: needs a design change/)
 })
 test("a revision records a raised finding from its own re-review that was declined, and its write-up lists it", async () => {
@@ -1079,7 +1080,7 @@ test("a revision records a raised finding from its own re-review that was declin
     [key('Revision 2', 'fix r1')]: p => ({ ...defaults.fix(p), items: [{ id: 'PR2-1', answer: 'change', reason: '' }, { id: 'PR2-2', answer: 'reply', reason: 'thread' }] }),
     're-review': p => ({ ...defaults['re-review'](p), out_of_scope: [F({ id: 'PR2-R1-1', severity: 'low', likelihood: 'likely', text: 'n.js:1 x' })] }),
     [key('Revision 2', 'raised')]: answering({ id: 'PR2-R1-1', fixed: false, reason: 'unrelated' }) })
-  assert.deepEqual(result.declined_raised, [{ id: 'PR2-R1-1', text: 'n.js:1 x', reason: 'unrelated' }])   // PR2-2 is answered in its thread
+  assert.deepEqual(result.declined_raised, [{ key: `${TAG}/PR2-R1-1`, id: 'PR2-R1-1', text: 'n.js:1 x', reason: 'unrelated' }])   // PR2-2 is answered in its thread
   assert.match(prompt(key('Revision 2', 'write-up')), /Raised and declined[\s\S]*PR2-R1-1/)
   assert.deepEqual(result.replies.map(r => r.id), ['PR2-1', 'PR2-2'])   // no reply for the declined re-review finding
   assert.match(prompt(key('Revision 2', 'write-up')), /declined findings are not threads/)
@@ -1095,7 +1096,7 @@ test("a revision records a declined raised re-review finding when the same round
     // A fixer that follows its prompt: told to answer change only, it answers change for everything.
     [key('Revision 2', 'fix r2')]: p => ({ ...defaults.fix(p), items: [{ id: 'PR2R1-1', answer: 'change', reason: '' },
       { id: 'PR2R1-2', answer: /Answer those change only/.test(p) ? 'change' : 'reply', reason: 'not worth it' }] }) })
-  assert.deepEqual(result.declined_raised, [{ id: 'PR2R1-2', text: 'n.js:1 x', reason: 'not worth it' }])
+  assert.deepEqual(result.declined_raised, [{ key: `${TAG}/PR2R1-2`, id: 'PR2R1-2', text: 'n.js:1 x', reason: 'not worth it' }])
 })
 test("a re-plan marks the carried declines as earlier and keeps same-id declines apart", async () => {
   const old = { id: 'T1-2', text: 'OLD-RAISED', reason: 'OLD-WHY' }
@@ -1112,8 +1113,18 @@ test("a re-plan carries the earlier run's declined raised findings beside its ow
   const old = { id: 'T1-2', text: 'OLD-RAISED', reason: 'OLD-WHY' }
   const { result, prompt } = await run({ ...replanArgs, replan: { ...replanArgs.replan, declined_raised: [old] } }, { plan: replanned,
     [key(RS1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT] }), [key(RS1, 'raised')]: answering({ id: 'T1-2', fixed: false, reason: 'new' }) })
-  assert.deepEqual(result.declined_raised, [{ ...old, earlier_run: true }, { id: 'T1-2', text: 'y.js:2 typo', reason: 'new' }])
+  assert.deepEqual(result.declined_raised, [{ ...old, earlier_run: true }, { key: `${TAG}/T1-2`, id: 'T1-2', text: 'y.js:2 typo', reason: 'new' }])
   assert.match(prompt(key('Write-up', 'write-up')), /OLD-RAISED/)
+})
+test('every new decline is keyed by the run tag, a carried one keeps its key, and two runs never share a key', async () => {
+  const old = { key: '20261201T0900Z/T1-2', id: 'T1-2', text: 'OLD', reason: 'w' }
+  const { result } = await run({ ...replanArgs, run_tag: TAG, replan: { ...replanArgs.replan, declined_raised: [old] } }, { plan: replanned,
+    [key(RS1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT] }), [key(RS1, 'raised')]: answering({ id: 'T1-2', fixed: false, reason: 'new' }) })
+  assert.deepEqual(result.declined_raised.map(d => d.key), ['20261201T0900Z/T1-2', `${TAG}/T1-2`])
+  assert.equal(new Set(result.declined_raised.map(d => d.key)).size, 2)
+})
+test('run_tag must be a launch time like 20261218T0242Z', async () => {
+  for (const bad of [undefined, '', 'tag', '2026-12-18T02:42Z', 5]) await refused({ ...start, run_tag: bad }, /^run_tag\b/)
 })
 test('with nothing declined the list is empty and the write-up is not asked for the heading', async () => {
   const { result, prompt } = await run(start)

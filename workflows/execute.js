@@ -5,11 +5,13 @@ export const meta = {
   phases: [{ title: 'Plan' }, { title: 'Final review' }, { title: 'Write-up' }],
 }
 
-// args: { files, robustness, base, feedback?, revision?, head?, replan? }
+// args: { files, robustness, run_tag, base, feedback?, revision?, head?, replan? }
 //   files        { design, pr_template?, previous_plan?, decision?, pr_body? }, each { path, hash }: the fixed path of a
 //                file develop staged in the worktree and its git hash. Required: design always; pr_template on a first
 //                run and a re-plan; previous_plan on a re-plan; pr_body on a revision. argsProblem checks the form.
 //   robustness   prototype, personal or production, read by develop from the design; there is no default
+//   run_tag      the launch time in UTC, such as 20261218T0242Z; every new declined_raised entry's key is <run_tag>/<id>.
+//                A resume passes the same tag.
 //   base         the commit the branch starts from (40 hex)
 //   feedback     for a revision: [{ id, disposition: 'blocked'|'raised'|'edit'|'polish', text, path?, start_line?, line?,
 //                replacement? }], the reviewer's findings and the user's clear edits; develop answers discussion itself.
@@ -125,6 +127,7 @@ const argsProblem = a => {
     if (typeof entry.hash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.hash)) return `files.${name}.hash must be 40 or 64 lowercase hex characters; got ${JSON.stringify(entry.hash)}`
   }
   if (!ROBUSTNESS_LEVELS.includes(a.robustness)) return `robustness must be prototype, personal or production; got ${JSON.stringify(a.robustness)}`
+  if (typeof a.run_tag !== 'string' || !/^\d{8}T\d{4}Z$/.test(a.run_tag)) return `run_tag must look like 20261218T0242Z; got ${JSON.stringify(a.run_tag)}`
   return ''
 }
 // The robustness argument routes every finding in this run.
@@ -248,15 +251,17 @@ const rulings = []
 // open when the run paused or failed. openBefore: what was open when the run before a re-plan ended; the planner
 // sees it, and it is carried only by a run that pauses or fails again, so a done run never lists it as open.
 const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = [], openBefore = []
-// Raised findings that an agent declined or left unanswered: { id, text, reason }. Polish is not recorded. A re-plan carries the list.
+// Raised findings that an agent declined or left unanswered: { key, id, text, reason }. The key, <run_tag>/<id>, is unique across
+// runs, so develop can log a result's entries idempotently; a carried entry keeps the key it has. Polish is not recorded. A re-plan carries the list.
 const declined_raised = []
+const declinedEntry = (f, reason) => ({ key: `${A.run_tag}/${f.id}`, id: f.id, text: f.text, reason })
 // Records the raised findings the answers do not say were fixed. Answers for other ids are ignored.
 const recordRaised = (raised, answers) => {
   const said = new Map((Array.isArray(answers) ? answers : []).map(a => [a && a.id, a]))
   for (const f of raised || []) {
     const a = said.get(f.id)
-    if (!a) declined_raised.push({ id: f.id, text: f.text, reason: 'no answer given' })
-    else if (a.fixed !== true) declined_raised.push({ id: f.id, text: f.text, reason: (typeof a.reason === 'string' && a.reason.trim()) || 'no reason given' })
+    if (!a) declined_raised.push(declinedEntry(f, 'no answer given'))
+    else if (a.fixed !== true) declined_raised.push(declinedEntry(f, (typeof a.reason === 'string' && a.reason.trim()) || 'no reason given'))
   }
 }
 const rule = (...lines) => rulings.push(...lines)
@@ -680,8 +685,8 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
       // A raised finding from the run's own re-review has no thread: its answer is recorded here.
       for (const f of raisedGiven) if (!threaded(f)) {
         const i = said.get(f.id)
-        if (!i) declined_raised.push({ id: f.id, text: f.text, reason: 'no answer given' })
-        else if (i.answer !== 'change') declined_raised.push({ id: f.id, text: f.text, reason: (typeof i.reason === 'string' && i.reason.trim()) || 'no reason given' })
+        if (!i) declined_raised.push(declinedEntry(f, 'no answer given'))
+        else if (i.answer !== 'change') declined_raised.push(declinedEntry(f, (typeof i.reason === 'string' && i.reason.trim()) || 'no reason given'))
       }
       if (!open.length) { show(); onRound(round); continue }
     }
