@@ -5,30 +5,32 @@ export const meta = {
   phases: [{ title: 'Plan' }, { title: 'Final review' }, { title: 'Write-up' }],
 }
 
-// args: { design, inputs, pr_template, base, feedback?, revision?, pr?, head?, replan? }
-//   design       the design's text, verbatim
-//   inputs       [{ name, description }] for files the session staged in .dev-work/inputs/
-//   pr_template  the PR template's text
+// args: { files, robustness, base, feedback?, revision?, head?, replan? }
+//   files        { design, pr_template?, previous_plan?, decision?, pr_body? }, each { path, hash }: the fixed path of a
+//                file develop staged in the worktree and its git hash. Required: design always; pr_template on a first
+//                run and a re-plan; previous_plan on a re-plan; pr_body on a revision. argsProblem checks the form.
+//   robustness   prototype, personal or production, read by develop from the design; there is no default
 //   base         the commit the branch starts from (40 hex)
 //   feedback     for a revision: [{ id, disposition: 'blocked'|'raised'|'edit'|'polish', text, path?, start_line?, line?,
 //                replacement? }], the reviewer's findings and the user's clear edits; develop answers discussion itself.
 //                A polish item with no start_line is the single line `line`.
-//   revision, pr the revision number and the PR's current description
+//   revision     the revision number
 //   head         for a revision: the branch's commit id before the revision
-//   replan       to re-plan a branch an earlier run built part of: { source, plan, tasks, rulings, backlog, rerouted,
-//                open_findings, decision, head }. source is 'paused' or 'failed' when the earlier run's
+//   replan       to re-plan a branch an earlier run built part of: { source, tasks, rulings, backlog, rerouted,
+//                open_findings, declined_raised, head }. source is 'paused' or 'failed' when the earlier run's
 //                result exists, 'saved-plan' when only its plan and the branch do (then tasks, rulings, backlog
-//                and open_findings are empty); decision is the decision-log text added since the pause, or
-//                ''; head is the branch's current commit. Each planned task comes back kept, revised, new or dropped,
+//                and open_findings are empty); head is the branch's current commit. The old plan and the decision
+//                are files.previous_plan and files.decision. Each planned task comes back kept, revised, new or dropped,
 //                and only revised and new tasks are built.
 //
 // Every agent runs in the session's working directory, the worktree, as a dev-work worker: it gets only
-// its prompt, never the threads tools. Everything passes as text in prompts and structured results; no
-// file is an interface between agents and no agent exists only to run a command. The run's record is its
+// its prompt, never the threads tools. Relayed documents (the design, the PR template, the old plan, the
+// decision, the PR description) are files in .dev-work/, named in prompts by path and hash; results are structured and
+// no agent exists only to run a command. The run's record is its
 // transcript, and a relaunch in the same session replays completed agents.
 //
 // Reviewers report failures, never fixes, each with kind, severity, likelihood and a case. Code routes each to a
-// disposition from the design's robustness level (the shared routing block below): blocked findings go to the fix
+// disposition from the robustness argument (the shared routing block below): blocked findings go to the fix
 // loop and are re-reviewed, raised ones are fixed or declined without re-review, backlog and drop are recorded.
 //
 // The implementer, task reviewer, re-reviewer and branch reviewer prompts are adapted from Superpowers
@@ -71,9 +73,6 @@ const route = (severity, likelihood, level) => {
   const column = LIKELIHOOD_VALUES.indexOf(likelihood)
   return row && column >= 0 ? row[column] : 'blocked'
 }
-// Only a line of its own sets the level, so prose or backticks that quote the line never do.
-const ROBUSTNESS_RE = /^Robustness:[ \t]*(prototype|personal|production)[ \t]*$/m
-const robustnessOf = text => (typeof text === 'string' && (text.match(ROBUSTNESS_RE) || [])[1]) || 'production'
 const TEST_WEAKENING = `Test weakening. A change that weakens an existing test is a blocking finding unless the design or the pull request's description names it and says why. Weakening is anything that lets a test pass in more cases than before: removing or loosening an assertion, skipping a test, adding an exception or an entry to an allowed list, or changing shared test code that decides whether a result passes, such as helpers, matchers, fixtures and stand-ins. Making a test stricter, turning a skipped test back on, and removing an exception the code no longer needs aren't weakening. Read every change to a test file or shared test code that existed before this change with that question. A weakened test is high severity: a check that passes when it should fail.`
 const FINDING_GUIDE = [
   'A finding is about a failure: what goes wrong, the mechanism, and a concrete case where it happens. It carries no fix, at any severity: never a fix or a prescribed change. It may name a pattern elsewhere in the repository as context, never as a prescription.',
@@ -110,8 +109,26 @@ const SHA = { type: 'string', pattern: '^[0-9a-f]{40}$', description: 'the full 
 const obj = (props, req = Object.keys(props)) => ({ type: 'object', properties: props, required: req })
 const arr = items => ({ type: 'array', items })
 const oneOf = values => ({ type: 'string', enum: values })
-// The design's robustness level, which routes every finding in this run.
-const LEVEL = robustnessOf(A.design)
+// The fixed path of each file develop stages in the worktree.
+const FILE_PATHS = { design: '.dev-work/design.md', pr_template: '.dev-work/pr-template.md', previous_plan: '.dev-work/previous-plan.md', decision: '.dev-work/decision.md', pr_body: '.dev-work/pr-body.md' }
+// The first problem with the arguments, starting with the argument's name, or '' when they are valid.
+const argsProblem = a => {
+  const files = a.files
+  if (typeof files !== 'object' || files === null || Array.isArray(files)) return 'files must be an object'
+  for (const name of Object.keys(files)) if (!Object.hasOwn(FILE_PATHS, name)) return `files.${name} is not a file this workflow takes`
+  const kindOfRun = a.feedback ? 'a revision' : a.replan ? 'a re-plan' : 'a first run'
+  const required = ['design', ...(a.feedback ? ['pr_body'] : a.replan ? ['pr_template', 'previous_plan'] : ['pr_template'])]
+  for (const name of required) if (!Object.hasOwn(files, name)) return `files.${name} is required on ${kindOfRun}`
+  for (const [name, entry] of Object.entries(files)) {
+    if (typeof entry !== 'object' || entry === null) return `files.${name} must be { path, hash }`
+    if (entry.path !== FILE_PATHS[name]) return `files.${name}.path must be ${FILE_PATHS[name]}; got ${JSON.stringify(entry.path)}`
+    if (typeof entry.hash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.hash)) return `files.${name}.hash must be 40 or 64 lowercase hex characters; got ${JSON.stringify(entry.hash)}`
+  }
+  if (!ROBUSTNESS_LEVELS.includes(a.robustness)) return `robustness must be prototype, personal or production; got ${JSON.stringify(a.robustness)}`
+  return ''
+}
+// The robustness argument routes every finding in this run.
+const LEVEL = A.robustness
 const FINDING = obj({ id: str, kind: oneOf(KIND_VALUES), severity: oneOf(SEVERITY_VALUES), likelihood: oneOf(LIKELIHOOD_VALUES),
   text: { type: 'string', description: 'file:line, what goes wrong and why; no fix' }, case: { type: 'string', description: 'a concrete input or state where it happens' } })
 const POLISH = obj({ file: str, line: int, text: { type: 'string', description: 'the exact replacement for that line' } })
@@ -128,9 +145,12 @@ const IMPL = obj({
 const REVIEW = obj({ spec_verdict: { type: 'string', enum: ['pass', 'fail'] }, cannot_verify: arr(str), quality_verdict: { type: 'string', enum: ['Approved', 'Needs fixes'] }, findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
 const ANSWERS = ['change', 'reply', 'question']
 const FEEDBACK_FIX = { ...IMPL, properties: { ...IMPL.properties, items: arr(obj({ id: str, answer: oneOf(ANSWERS), reason: str })) }, required: [...IMPL.required, 'items'] }
+// A raised finding is fixed or declined; the fixer says which for each one, so a decline is recorded with its reason.
+const RAISED_ANSWERS = arr(obj({ id: str, fixed: bool, reason: str }))
+const FIX = { ...IMPL, properties: { ...IMPL.properties, raised_answers: RAISED_ANSWERS }, required: [...IMPL.required, 'raised_answers'] }
 const POLISHED = obj({ decisions: arr(obj({ id: str, accept: bool, reason: str })), head_sha: SHA, test_command: str })
 const POLISH_CHECK = obj({ commits: int, diff: str, test_exit: int, images: arr(obj({ id: str, text: str })) })
-const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING) })
+const REREVIEW = obj({ results: arr(obj({ id: str, addressed: bool, evidence: { type: 'string', description: 'file:line showing the fix, or the evidence that it should not change' } })), new_findings: arr(FINDING), out_of_scope: arr(FINDING), pr_notes: arr(str) })
 const FINAL = obj({ summary: str, ready: oneOf(['Yes', 'No', 'With fixes']), findings: arr(FINDING), polish: arr(POLISH), pr_notes: arr(str) })
 // A finding counts as addressed only with evidence: a bare "addressed" from a quick look doesn't close it.
 const closed = rr => new Set(rr.results.filter(r => r.addressed && (r.evidence || '').trim()).map(r => r.id))
@@ -201,7 +221,12 @@ const FOOTER_RE = /\n*-{3,}[ \t]*\n[ \t]*Written by agents with \[dev-work\]\([^
 const withFooter = body => body.replace(/\r\n/g, '\n').replace(FOOTER_RE, '').trimEnd() + FOOTER
 const LOCAL = 'Work only in this checkout, your current directory: commit on the current branch, never push or touch a remote. Never open a pull request. Add every change as a new commit: never amend, rebase, reset or otherwise rewrite commits, and never force-add ignored files (no `git add -f`). Put any scratch files in .dev-work/scratch/ in this checkout, never anywhere else.'
 const NO_SUB = 'Do all of this yourself. Never spawn a subagent to do part of it, and above all never spawn a reviewer to check your work.'
-const INPUTS = (A.inputs || []).length ? `\nInput files the design names are in .dev-work/inputs/:\n${A.inputs.map(i => `- .dev-work/inputs/${i.name}: ${i.description}`).join('\n')}` : ''
+// A relayed file is named in a prompt by its fixed path and its hash, so a change to its contents changes the prompt and
+// a resume re-runs the agent. argsProblem has checked every entry the run needs.
+const at = name => `\`${FILE_PATHS[name]}\` (version \`${A.files[name].hash}\`)`
+const FILE_NOUN = { design: 'The design', pr_template: 'The pull request template', previous_plan: 'The old plan', decision: 'The decision that changed the design', pr_body: "The pull request's current description" }
+const fileRef = (name, how) => `${FILE_NOUN[name]} is ${at(name)}. ${how === 'read' ? 'Read all of it before anything else.' : 'Consult it as needed.'} Do not edit it.${name === 'pr_body' ? ' It is a read-only copy of the description as it stands on GitHub; if you are asked for a description, return the full new text.' : ''}`
+const INPUTS = () => `\nInput files, if any, are in .dev-work/inputs/; the design, ${at('design')}, says what each one is.`
 // A finding as the fixers and re-reviewers see it. Revision feedback carries only an id, a disposition and text.
 const fmt = fs => fs.map(f => {
   const tags = [f.disposition, f.kind, f.severity && `${f.severity}, ${f.likelihood}`].filter(Boolean).join(' · ')
@@ -211,8 +236,10 @@ const fmt = fs => fs.map(f => {
 // The replacement is fenced past any run of backticks in it, so it reaches the implementer exactly.
 const fenced = text => { const f = '`'.repeat(Math.max(3, ...(String(text).match(/`+/g) || []).map(r => r.length + 1))); return `${f}\n${text}\n${f}` }
 const polishLines = ps => ps.map(p => `- Polish ${p.file}:${p.line}: replace that line with exactly:\n${fenced(p.text)}`).join('\n')
+// The write-up's section on raised findings an agent declined; empty when none were.
+const declinedSection = list => list.length ? `\nRaised findings an agent declined (put them in the description under a short heading of their own, "Raised and declined", one line each with its reason):\n${list.map(d => `- ${d.id}${d.earlier_run ? ' (from the earlier run)' : ''}: ${d.text} Declined: ${d.reason}`).join('\n')}\n` : ''
 const unreviewed = ({ raised, polish }) => !(raised.length || polish.length) ? ''
-  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}`
+  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}${raised.length ? '\nReturn in raised_answers one entry for each finding above that is not polish: its id, fixed true or false, and for one you did not fix, the reason in a sentence.' : ''}`
 const same = (a, b) => !!a && !!b && a === b
 
 const rulings = []
@@ -221,6 +248,17 @@ const rulings = []
 // open when the run paused or failed. openBefore: what was open when the run before a re-plan ended; the planner
 // sees it, and it is carried only by a run that pauses or fails again, so a done run never lists it as open.
 const backlog = [], dropped = [], rerouted = [], pr_notes = [], open_findings = [], openBefore = []
+// Raised findings that an agent declined or left unanswered: { id, text, reason }. Polish is not recorded. A re-plan carries the list.
+const declined_raised = []
+// Records the raised findings the answers do not say were fixed. Answers for other ids are ignored.
+const recordRaised = (raised, answers) => {
+  const said = new Map((Array.isArray(answers) ? answers : []).map(a => [a && a.id, a]))
+  for (const f of raised || []) {
+    const a = said.get(f.id)
+    if (!a) declined_raised.push({ id: f.id, text: f.text, reason: 'no answer given' })
+    else if (a.fixed !== true) declined_raised.push({ id: f.id, text: f.text, reason: (typeof a.reason === 'string' && a.reason.trim()) || 'no reason given' })
+  }
+}
 const rule = (...lines) => rulings.push(...lines)
 // Sets each finding's disposition once, from its severity and likelihood at this design's level, and records the
 // ones that leave the run. Returns those the run still acts on.
@@ -252,6 +290,9 @@ if (RP) {
   backlog.push(...RP.backlog.map(x => `before the re-plan: ${x}`))
   rerouted.push(...(RP.rerouted || []).map(x => `before the re-plan: ${x}`))
   openBefore.push(...RP.open_findings.map(x => `before the re-plan: ${x}`))
+  // Ids restart every run, so a carried decline is marked with a field, and keeps its own id.
+  declined_raised.push(...(Array.isArray(RP.declined_raised) ? RP.declined_raised : []).filter(x => typeof x === 'object' && x !== null && !Array.isArray(x))
+    .map(x => ({ ...x, earlier_run: true })))
 }
 // A task the re-planner left without a disposition is built: it counts as new, never as kept.
 // A task counts as kept only if the earlier run's outcomes show the task it names in `from` built and reviewed
@@ -293,7 +334,7 @@ const result = (status, extra = {}) => {
   if (openNow && (status === 'failed' || status === 'paused')) recordOpen(openNow.prefix, openNow.items, status)
   openNow = null
   const open = status === 'failed' || status === 'paused' ? [...openBefore, ...open_findings] : open_findings
-  const obj = { status, head: branchHead, plan: planText, tasks, rulings, backlog, dropped, rerouted, pr_notes, open_findings: open,
+  const obj = { status, head: branchHead, plan: planText, tasks, rulings, backlog, dropped, rerouted, pr_notes, declined_raised, open_findings: open,
     ...(RP && plan ? { replan_counts: replanCounts() } : {}), ...extra }
   return { ...obj, report: reportOf(obj) }
 }
@@ -351,7 +392,7 @@ ${context}
 
 Global constraints from the design and plan that bind this task:
 ${constraints}
-${applicable.length ? `\nRulings made in this run that bind your work (the design is the binding authority; these settle what it and the plan left open):\n${applicable.join('\n')}\n` : ''}${INPUTS}
+${applicable.length ? `\nRulings made in this run that bind your work (the design is the binding authority; these settle what it and the plan left open):\n${applicable.join('\n')}\n` : ''}${INPUTS()}
 ## Your Job
 
 1. Implement exactly what the task specifies
@@ -518,7 +559,7 @@ Your review is read-only on this checkout. Do not mutate the working tree, the i
 
 ## Scope
 
-Your scope is the findings list and the fix diff. Verdict every finding. Inspect the fix diff for new problems the fix itself introduced. Don't re-review code the fix didn't touch: an issue you see entirely outside the fix diff goes in out_of_scope, reported the same way as a new finding.
+Your scope is the findings list and the fix diff. Verdict every finding. Inspect the fix diff for new problems the fix itself introduced. Don't re-review code the fix didn't touch: an issue you see entirely outside the fix diff goes in out_of_scope, reported the same way as a new finding. The pull request's title and description are not code: a place where they are stale or wrong is never a finding and never out_of_scope, and never a reason to stop; note it in pr_notes.
 
 A finding counts as addressed if the specific defect no longer exists, or if the report shows with evidence that it should not change. "Attempted" is not addressed.
 
@@ -532,7 +573,7 @@ ${FINDING_GUIDE}
 
 ## Output
 
-results: each finding's id, addressed true or false, and evidence: the file:line that shows it fixed, or the report's evidence that it should not change. A finding with no evidence stays open. new_findings: anything the fix itself broke or introduced, ids ${idPrefix}1, ${idPrefix}2 and so on, each with its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). out_of_scope: issues entirely outside the fix diff, in the same form, numbered on from new_findings.`
+results: each finding's id, addressed true or false, and evidence: the file:line that shows it fixed, or the report's evidence that it should not change. A finding with no evidence stays open. new_findings: anything the fix itself broke or introduced, ids ${idPrefix}1, ${idPrefix}2 and so on, each with its kind, severity and likelihood, text (file:line, what goes wrong and why, with no fix) and case (a concrete input or state where it happens). out_of_scope: issues entirely outside the fix diff, in the same form, numbered on from new_findings. ${PR_NOTES_ASK}`
 
 const branchReviewerPrompt = ({ planText, base, head }) => `You are a Senior Code Reviewer with expertise in software architecture, design patterns, and best practices. Your job is to review completed work against its design and plan and identify issues before it merges.
 
@@ -542,7 +583,7 @@ The change implementing the plan below, on the current branch.
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Plan
 
@@ -587,7 +628,7 @@ const ruler = (question, schema, name) => ag(`You make the judgment calls a pers
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 ${planText ? `\n## The Plan\n\n${planText}\n` : ''}
 ## Rulings so far
 
@@ -609,17 +650,20 @@ Write every decision as "Ruling: <what you decided>; why: <why>; cost if wrong: 
 const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt, task, constraints, focus, idPrefix, prefix, onRound, track = () => {}, answers = null, feedbackIds = null }) => {
   const reports = []
   let extra = { raised, polish }
+  let raisedGiven = []
   const show = () => track(open.concat(extra.raised))
   show()
   for (let round = 1; (open.length || (answers && round === 1 && extra.raised.length)) && round <= CAP; round++) {
     const fixBase = head, fixModel = round <= 3 ? model : up(model)
     const given = open.concat(extra.raised)
-    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `fix r${round}`, schema: answers ? FEEDBACK_FIX : IMPL, model: fixModel, effort: effort(fixModel) })
+    raisedGiven = extra.raised
+    const fix = await ag(fixPrompt(round, reports, open, extra), { label: `fix r${round}`, schema: answers ? FEEDBACK_FIX : FIX, model: fixModel, effort: effort(fixModel) })
     if (!fix) return { open, head, reports, failed: `fix r${round}` }
     extra = { raised: [], polish: [] }
     head = branchHead = fix.head_sha
     reports.push(`Fix round ${round}:\n${fix.report}`)
     show()
+    if (!answers) recordRaised(raisedGiven, fix.raised_answers)
     // A revision's fixer answers each item: one answered with a reply or a question leaves the loop, and an
     // item it does not mention counts as a change. Only changes are re-reviewed.
     if (answers) {
@@ -633,12 +677,19 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
         if (threaded(f)) answers[f.id] = { answer: a, reason: i ? i.reason : '' }
       }
       open = open.filter(f => !threaded(f) || answers[f.id].answer === 'change')
+      // A raised finding from the run's own re-review has no thread: its answer is recorded here.
+      for (const f of raisedGiven) if (!threaded(f)) {
+        const i = said.get(f.id)
+        if (!i) declined_raised.push({ id: f.id, text: f.text, reason: 'no answer given' })
+        else if (i.answer !== 'change') declined_raised.push({ id: f.id, text: f.text, reason: (typeof i.reason === 'string' && i.reason.trim()) || 'no reason given' })
+      }
       if (!open.length) { show(); onRound(round); continue }
     }
     const rr = await ag(reReviewPrompt({ task, constraints, focus, findings: fmt(open), reports: reports.join('\n\n'), fixBase, head, idPrefix: `${idPrefix}R${round}-` }),
       { label: `re-review r${round}`, schema: REREVIEW, model: 'sonnet', effort: 'medium' })
     if (!rr) return { open, head, reports, failed: `re-review r${round}` }
     // A finding counts as addressed only if the re-review says so: one it skips stays open.
+    pr_notes.push(...(rr.pr_notes || []))
     const addressed = closed(rr)
     const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], prefix)
     open = open.filter(f => !addressed.has(f.id)).concat(found.blocked)
@@ -654,16 +705,17 @@ const fixLoop = async ({ open, raised = [], polish = [], head, model, fixPrompt,
 // Raised findings and polish no fix round took: one implementer call fixes or declines them, with no re-review.
 const fixRaised = async (extra, prompt, model = 'sonnet') => {
   if (!extra.raised.length && !extra.polish.length) return { report: '' }
-  const r = await ag(prompt(unreviewed(extra)), { label: 'raised', schema: IMPL, model, effort: effort(model) })
+  const r = await ag(prompt(unreviewed(extra)), { label: 'raised', schema: FIX, model, effort: effort(model) })
   if (!r) return { failed: 'raised' }
   branchHead = r.head_sha
+  recordRaised(extra.raised, r.raised_answers)
   return { head: r.head_sha, report: r.report }
 }
 const raisedPrompt = context => list => `${context} Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## Rulings Made in This Run
 
@@ -688,7 +740,7 @@ const arbitrate = async ({ open, reports, prefix, model = 'sonnet' }) => {
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Open Findings
 
@@ -707,7 +759,7 @@ ${reports.join('\n\n') || '(none)'}`,
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Findings and the Builder's Case
 
@@ -756,6 +808,7 @@ const arbiterQuestion = held => {
 // The run, wrapped so that an agent call that throws (a usage limit, an expired login) still ends with a
 // failed result carrying the state above. The body keeps its indentation to keep the diff readable.
 const main = async () => {
+const problem = argsProblem(A); if (problem) return result('failed', { stage: 'arguments', error: problem })
 // ---------- Review feedback: polish, then fix rounds on the threads, then the replies ----------
 if (A.feedback) {
   const R = A.revision || 1
@@ -768,7 +821,7 @@ if (A.feedback) {
   // failing test first, and not re-reviewed.
   const raisedNow = items.filter(f => f.disposition === 'raised' || f.disposition === 'edit')
   const feedbackIds = new Set(items.map(f => f.id))
-  const task = `Revision ${R} on the pull request for this branch. The design:\n\n${A.design}\n\nThe pull request's description:\n\n${A.pr || '(none)'}`
+  const task = `Revision ${R} on the pull request for this branch.\n\n${fileRef('design', 'consult')}\n\n${fileRef('pr_body', 'consult')}`
   const outcome = {}, answers = {}, replies = []
   let head = A.head, polishState = '', polishPassed = true, decisions = new Map()
 
@@ -780,7 +833,7 @@ if (A.feedback) {
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## The Suggestions
 
@@ -815,13 +868,13 @@ ${ranges.map(r => `   - ${r.id}: ${r.to < r.from ? 'no lines (return an empty st
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## The Pull Request's Description
 
-${A.pr || '(none)'}
+${fileRef('pr_body', 'consult')}
 
-Read what the branch changes with \`git diff ${A.base}..HEAD\` as needed.${INPUTS}
+Read what the branch changes with \`git diff ${A.base}..HEAD\` as needed.${INPUTS()}
 ${reports.length ? `\n## Earlier Fix Reports\n\n${reports.join('\n\n')}\n` : ''}${items.length ? `
 ## Blocked Threads
 
@@ -841,7 +894,7 @@ ${fmt(extra.raised.filter(f => f.disposition === 'edit'))}
 
 Make each edit as asked, answered change. These name no failure, so write no test for them. If one contradicts the design, answer reply and say why; if you can't tell what it asks, answer question. These are not re-reviewed.
 ` : ''}${items.some(f => !feedbackIds || !feedbackIds.has(f.id)) ? `
-Items whose id contains an R (such as PR${R}R1-1) came from a re-review of your own changes, not from a thread. Answer those change only: there is no thread to reply or ask in.
+Items whose id contains an R (such as PR${R}R1-1) came from a re-review of your own changes, not from a thread. Those have no thread to reply or ask in: answer each blocked one change. For a raised one, answer change when you fixed it, or reply with the reason when you decline it; that reason is recorded.
 ` : ''}
 If an item is wrong or would contradict the design, don't change code for it: answer reply and say why. If you can't tell what an item asks, answer question and say what is unclear. Re-run the tests that cover what you change, and commit. ${LOCAL} ${NO_SUB}
 
@@ -878,20 +931,20 @@ Return in items one entry for every thread above: its id, its answer (change, re
 
 ## The Pull Request's Description
 
-${A.pr || '(none)'}
+${fileRef('pr_body', 'read')}
 
 ## The Threads and What Happened
 
 ${rest.map(f => `- ${f.id}: ${f.text}\n  Outcome: ${outcome[f.id] || 'open'}${(answers[f.id] || {}).reason ? `\n  The fixer's reason: ${answers[f.id].reason}` : ''}`).join('\n')}
-
-For each item, write one reply of one or two lines, standing on its own, that starts with what happened:
+${pr_notes.length ? `\nNotes on the description from the reviewers:\n${pr_notes.map(n => `- ${n}`).join('\n')}\n` : ''}${declined_raised.length ? `${declinedSection(declined_raised)}These declined findings are not threads: write no reply for them, only the heading in the description.\n` : ''}
+For each item under "The Threads and What Happened", and for no other, write one reply of one or two lines, standing on its own, that starts with what happened:
 - "Fixed in <short commit id>: <what changed>. Test: <name>." when the outcome is change;
 - "Not changed: <the reason, concrete>." when the outcome is reply;
 - "Question: <what's unclear>." when the outcome is question.
-No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. If the revision changed anything the description says, return the whole updated description in pr_body, without the footer at its end (one is added for you); otherwise return pr_body empty.`,
+No thanks, no apologies, and don't restate the comment; disagree with evidence, not tone. Return the whole corrected description in pr_body, without the footer at its end (one is added for you), when the revision changed anything it says, a note above applies or declined findings are listed above; otherwise return pr_body empty.`,
       { label: 'write-up', model: 'sonnet', effort: 'medium', schema: obj({ replies: arr(obj({ id: str, reply: str })), pr_body: str }) })
     if (!w) return fail('write-up')
-    for (const x of w.replies) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
+    for (const x of w.replies.filter(x => rest.some(f => f.id === x.id))) replies.push({ ...x, reply: `${x.reply.trimEnd()}\n\n${DEV_MARK(R, status, outcome[x.id] || 'change')}` })
     pr_body = w.pr_body ? withFooter(w.pr_body) : ''
   }
   return result('done', { pr_status: status, final_head: loop.head || head, revision: R, outcome, replies, pr_body, ...(polishState ? { polish: polishState } : {}) })
@@ -912,8 +965,8 @@ const replanSection = !RP ? '' : `
 ## Re-plan
 
 This design was planned and partly built before, on this branch. ${RP.source === 'failed'
-  ? `The earlier run failed for an operational reason, not because of the design.${RP.decision ? ` The design was changed before it, by this decision:\n\n${RP.decision}` : ' The design is unchanged.'}`
-  : `The old plan below was built for a design that turned out to be missing something. What changed:\n\n${RP.decision || '(no decision was recorded; compare the old plan with the design above)'}`}
+  ? `The earlier run failed for an operational reason, not because of the design.${A.files.decision ? ` The design was changed before it, by this decision:\n\n${fileRef('decision', 'read')}` : ' The design is unchanged.'}`
+  : `The old plan below was built for a design that turned out to be missing something. What changed:\n\n${A.files.decision ? fileRef('decision', 'read') : '(no decision was recorded; compare the old plan with the design above)'}`}
 
 Nothing in the old plan is reused by default: every task, built or not, has to be justified again against the updated design. Plan from the updated design first, then check the old plan for what still holds. Mark every task in your plan with a disposition and its reason:
 - kept: already built and still right. It is not built again. Give it \`from\`, the old plan's task number as the outcomes below list it: only a task whose \`from\` the earlier run's outcomes show as done (or kept) is accepted as kept, and any other is built.
@@ -927,11 +980,11 @@ No result of the earlier run exists, only its plan and the branch, so every task
 
 ### The Old Plan
 
-${RP.plan}
+${fileRef('previous_plan', 'read')}
 ` : `
 ### The Old Plan
 
-${RP.plan}
+${fileRef('previous_plan', 'read')}
 
 ### Each Task's Outcome
 
@@ -1014,11 +1067,11 @@ After writing the complete plan, look at the design with fresh eyes and check th
 5. Proportion: a plan several times longer than the design it implements is a transcript of the program. If code blocks are most of it, replace bodies with signatures, test names and assertions.
 
 Fix what you find inline.
-${INPUTS}
+${INPUTS()}
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 ${replanSection}
 ## Return
 
@@ -1185,7 +1238,7 @@ if (finalOpen.length || finalExtra.raised.length || finalExtra.polish.length) {
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'consult')}
 
 ## Rulings Made in This Run
 
@@ -1196,15 +1249,17 @@ ${rulings.join('\n') || '(none)'}
 ${[finalOpen.length ? `Fix these; each is re-reviewed:\n${fmt(finalOpen)}` : '', unreviewed(finalExtra)].filter(Boolean).join('\n\n')}
 
 Return in report, per finding, what changed or why you declined it, the covering tests, the command and the output. head_sha is the full commit id from \`git rev-parse HEAD\` when you finish.`,
-    { label: 'fix', schema: IMPL, model: 'sonnet', effort: 'medium' })
+    { label: 'fix', schema: FIX, model: 'sonnet', effort: 'medium' })
   if (!fix) return fail('fix')
   lastHead = branchHead = fix.head_sha
+  recordRaised(finalExtra.raised, fix.raised_answers)
   finalFix = fix.report
   setOpen('final', finalOpen)
   if (finalOpen.length) {
     const rr = await ag(reReviewPrompt({ task: 'The whole branch, reviewed against the design and plan.', findings: fmt(finalOpen), reports: fix.report, fixBase, head: fix.head_sha, idPrefix: 'F-R-' }),
       { label: 're-review', schema: REREVIEW, model: 'sonnet', effort: 'medium' })
     if (!rr) return fail('re-review')
+    pr_notes.push(...(rr.pr_notes || []))
     const addressed = closed(rr)
     const found = routeFindings([...rr.new_findings, ...rr.out_of_scope], 'final')
     finalOpen = finalOpen.filter(f => !addressed.has(f.id)).concat(found.blocked)
@@ -1229,11 +1284,11 @@ const w = await ag(`Write the pull request description for this branch, for a re
 
 ## The Template
 
-${A.pr_template}
+${fileRef('pr_template', 'read')}
 
 ## The Design
 
-${A.design}
+${fileRef('design', 'read')}
 
 ## The Plan's Overview
 
@@ -1246,7 +1301,7 @@ Deliberate scope cuts:
 ${plan.follow_ups.map(x => `- ${x}`).join('\n') || '(none)'}
 
 ## The Run
-${RP && RP.decision ? `\nRe-planned after: ${RP.decision}\n` : ''}
+${RP && A.files.decision ? `\nRe-planned after: ${fileRef('decision', 'read')}\n` : ''}
 Tasks:
 ${outcomes().map(e => e.state === 'kept' ? `- Task ${e.task}: ${e.title}. Kept from the earlier run: ${e.reason}`
     : e.state === 'dropped' ? `- Task ${e.task}: ${e.title}. Dropped: ${e.reason}`
@@ -1262,6 +1317,7 @@ Final review: ${final.summary}
 ${finalFix ? `\nFinal fix:\n${finalFix}\n` : ''}
 Notes on the PR text (where the reviewers found the description or title stale):
 ${pr_notes.join('\n') || '(none)'}
+${declinedSection(declined_raised)}
 
 Fill in the template, writing for a reviewer's time:
 - Aim for about 300 words. Leave out any section that would be empty; never write "None".

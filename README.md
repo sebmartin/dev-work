@@ -36,7 +36,7 @@ sequenceDiagram
 
     You->>O: /dev-work:develop with the todo
     O->>O: New worktree, enter it
-    O->>W: Launch the execute workflow with the design
+    O->>W: Launch the execute workflow with paths to the design
     W->>W: Write a plan from the design, check it for conflicts
     loop Each task in the plan
         W->>W: Implement, review, check
@@ -82,11 +82,11 @@ sequenceDiagram
 `/dev-work:develop <todo>` does the rest. It asks you only when a decision is expensive to reverse or would grow the work beyond the design, and then it pauses on that question with everything it has built kept. The Claude session you run it in becomes the orchestrator: it does the parts that touch you, the thread and GitHub, and a workflow of separate agents does the building.
 
 1. It creates a git worktree on a branch of its own for the todo, under the repository's `.claude/worktrees/`, and moves the orchestrator into it.
-2. It launches a dynamic workflow called `execute` with the design's text. The workflow plans the design, then builds it the way Superpowers' subagent-driven-development skill describes: for each task, one agent implements it, another reviews it, and a third checks anything the reviewer couldn't verify, with up to five rounds of fixes. Questions that Superpowers would normally leave to a person are decided by a separate agent. What's cheap to reverse it decides and records with its reason. What's expensive to get wrong, or would grow the work beyond the design, it asks you about, and the run pauses on that question with everything it has built kept. After the last task, the whole branch is reviewed once more. Every reviewer reports failures, never fixes: each finding states what goes wrong, with a kind, a severity and a likelihood, and code routes it to a disposition (see below). Blocked findings are fixed and the fix re-reviewed, for up to five rounds. For a blocked finding still open after that, the builder makes its case and an independent arbiter agent rules once. If the arbiter accepts the case, the finding is re-routed, and both reasons appear in the pull request. If it holds the finding, or the fix needs a design decision, the run pauses with a ⏸ message and asks you. Only then does an agent write the pull request description. While the run builds, the progress view shows each task as `Build step <i>/<N>: <label>`.
+2. It writes the design (as `.dev-work/design.md`) and the other documents the workflow needs to `.dev-work/` in the worktree, and launches a dynamic workflow called `execute` with the paths and content hashes of those files. The workflow plans the design, then builds it the way Superpowers' subagent-driven-development skill describes: for each task, one agent implements it, another reviews it, and a third checks anything the reviewer couldn't verify, with up to five rounds of fixes. Questions that Superpowers would normally leave to a person are decided by a separate agent. What's cheap to reverse it decides and records with its reason. What's expensive to get wrong, or would grow the work beyond the design, it asks you about, and the run pauses on that question with everything it has built kept. After the last task, the whole branch is reviewed once more. Every reviewer reports failures, never fixes: each finding states what goes wrong, with a kind, a severity and a likelihood, and code routes it to a disposition (see below). Blocked findings are fixed and the fix re-reviewed, for up to five rounds. For a blocked finding still open after that, the builder makes its case and an independent arbiter agent rules once. If the arbiter accepts the case, the finding is re-routed, and both reasons appear in the pull request. If it holds the finding, or the fix needs a design decision, the run pauses with a ⏸ message and asks you. Only then does an agent write the pull request description. While the run builds, the progress view shows each task as `Build step <i>/<N>: <label>`.
 3. It reads the commit messages and the description for anything private, pushes the branch and opens the pull request.
 4. It records the run, the pull request link and what it found but didn't fix in a `log.md` next to the design, and, once the run ends with a pull request, removes the worktree. A paused run keeps its worktree. The branch stays, so you can check it out to try the change; a revision recreates the worktree.
 
-Inside the workflow, everything passes as text: each agent gets the full instructions and context it needs in its prompt and returns its results directly. dev-work's prompts for the implementer and the reviewers are adapted from Superpowers' own.
+Inside the workflow, relayed documents (the design, the pull request template, the old plan, the decision, the pull request description) are files in the worktree, and prompts name them by path and hash. Each agent gets the rest of the instructions and context it needs in its prompt and returns its results directly. dev-work's prompts for the implementer and the reviewers are adapted from Superpowers' own.
 
 You review the pull request and merge it yourself. The pull request holds the full record of the work for reviewers and later readers; the log in the thread is the short local trail that points to it, including a line for each revision.
 
@@ -97,7 +97,7 @@ You review the pull request and merge it yourself. The pull request holds the fu
 A finding states a failure: what goes wrong, and for whom. It has a kind (`defect`, `completeness`, `robustness` or `maintainability`), a severity (`high`, `medium` or `low`) and a likelihood (`likely`, `plausible` or `remote`). It never carries a fix or a prescribed change. Code, not an agent, turns these into one of five dispositions:
 
 - **blocked**: the author has to deal with it before the PR is ready. It counts towards the verdict.
-- **raised**: the reviewer expects a fix. The author fixes it or declines with a reason. It is not verified and never blocks.
+- **raised**: the reviewer expects a fix. The author fixes it or declines with a reason. It is not verified and never blocks. In a build, a decline is recorded in the pull request description under "Raised and declined" and in the develop log's Not fixed list.
 - **polish**: a small improvement offered as a GitHub suggestion. It is never counted and never blocks. If it is declined, it is settled.
 - **backlog**: kept for later and never blocking. A review lists it in the review summary under a collapsed `For later (n)` part. A build counts it on the report's `For later` line and records it on the develop log's Not fixed list, and from there you can keep it as a todo.
 - **drop**: discarded.
@@ -106,7 +106,7 @@ The disposition is set once, when the finding is first posted (or first reported
 
 ### The robustness level
 
-How much a finding matters depends on what the change is for. The design carries a line of its own, `Robustness: prototype`, `Robustness: personal` or `Robustness: production`, and `/dev-work:design` asks you to confirm it. With no design, or no such line, the level is `production`. Only a line that starts with `Robustness:` counts; the word in prose or backticks does not.
+How much a finding matters depends on what the change is for. The design carries a line of its own, `Robustness: prototype`, `Robustness: personal` or `Robustness: production`, and `/dev-work:design` asks you to confirm it. The develop skill reads that line from the staged design and passes the level to the execute workflow as its `robustness` argument, which has no default: develop refuses to launch unless the design has exactly one such line, `Robustness:` followed by one of the three levels. For a review, with no design or no such line, the level is `production`. Only a line that starts with `Robustness:` counts; the word in prose or backticks does not.
 
 Three routing tables turn severity and likelihood into a disposition. In each cell the columns are likely, plausible, remote.
 
@@ -142,7 +142,7 @@ A session plays one role: a session that has run `/dev-work:develop` does not ru
 
 ## Keeping thread content private
 
-Threads can hold private notes, so the agents that write code are not given them. They see only the worktree and what their prompts give them. They run as a dedicated agent type, `dev-work:worker`, which can't use the ai-workspace tools. The workflow's agents get the design's text and nothing else from the thread. Commit messages and pull request text are written by those agents, so someone who has never seen the thread can follow them, and the orchestrator reads them before they go out.
+Threads can hold private notes, so the agents that write code are not given them. They see only the worktree and what their prompts give them. They run as a dedicated agent type, `dev-work:worker`, which can't use the ai-workspace tools. The workflow's agents get a copy of the design in the worktree and nothing else from the thread. Commit messages and pull request text are written by those agents, so someone who has never seen the thread can follow them, and the orchestrator reads them before they go out.
 
 ## Requirements
 
