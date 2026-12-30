@@ -15,7 +15,12 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(SKILL, /revision: <n>/)
   assert.match(README, /### Rounds/)
 })
-test('the plugin version is 0.6.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.6.0') })
+test('the plugin version is 0.7.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.7.0') })
+test('README describes the draft and both session saves', () => {
+  assert.doesNotMatch(README, /then what's still open|with what's still open/)
+  assert.match(README, /`design-draft\.md`/)
+  assert.match(README, /saved when you approve the design, and again when `\/dev-work:develop` closes the todo/)
+})
 test('design is a thinking partner, with its examples', () => {
   assert.match(DESIGN, /You're the user's thinking partner/)
   assert.equal(DESIGN.match(/\*\*Right:\*\*/g)?.length, 3)

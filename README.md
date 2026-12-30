@@ -23,16 +23,17 @@ sequenceDiagram
 
     You->>D: /dev-work:design with a todo
     D->>T: Read notes, decisions and research
-    loop Until nothing is open
-        D->>You: One question at a time, then what's still open
-        You-->>D: Answers and corrections
+    loop Until you say to write it up
+        D->>You: One topic at a time, with a worked-out proposal
+        You-->>D: Decisions, and when to move on
+        D->>T: Update the draft
     end
     You->>D: Write it up
     D->>C: Can a builder plan from this?
     C-->>D: Questions only you can answer
     D->>You: Those questions, and the calls it made
     You-->>D: Answers, then approval
-    D->>T: Save the design, link it from the todo
+    D->>T: Save the design and the session
 
     You->>O: /dev-work:develop with the todo
     O->>O: New worktree, enter it
@@ -74,10 +75,12 @@ sequenceDiagram
             O->>G: Push, reply to each comment
         end
         You->>G: Merge
+        You->>O: /dev-work:develop with the todo
+        O->>T: Close the todo, save the session
     end
 ```
 
-`/dev-work:design <todo>` is the part you do with Claude, adapted from Superpowers' brainstorming. Claude asks you questions one at a time and ends each round with what's still open. It writes the design (what to build and why, the decisions made, and the acceptance criteria) only when you say to. A separate agent then checks that the design is complete enough to plan from. The design is saved in the thread, in a folder for this piece of work, `artifacts/dev-work/<date>-<todo>/`, linked from the todo. Nothing is written to the code repository.
+`/dev-work:design <todo>` is the part you do with Claude, adapted from Superpowers' brainstorming. Claude works as a thinking partner: it checks the part of the design you bring, works out proposals for the rest, and takes the big questions with you one topic at a time. You decide when a topic is done. What's decided and what's left are kept in a draft, `design-draft.md`, so you can stop partway and run the command again later to pick it up. It writes the design (what to build and why, the decisions made, and the acceptance criteria) only when you say to. A separate agent then checks that the design is complete enough to plan from. The design is saved in the thread, in a folder for this piece of work, `artifacts/dev-work/<date>-<todo>/`, linked from the todo. Nothing is written to the code repository. The thread's session is saved when you approve the design, and again when `/dev-work:develop` closes the todo.
 
 `/dev-work:develop <todo>` does the rest. It asks you only when a decision is expensive to reverse or would grow the work beyond the design, and then it pauses on that question with everything it has built kept. The Claude session you run it in becomes the orchestrator: it does the parts that touch you, the thread and GitHub, and a workflow of separate agents does the building.
 
@@ -187,7 +190,7 @@ You can follow a develop run with `/workflows`. It ends with a pull request, wit
 - **After you review the pull request** and leave comments or ask for changes, develop answers each thread as a discussion: it fixes what is blocked on the same branch, has the fixes reviewed, and where it disagrees it says so with its reason instead of changing the code. A clear edit you ask for (reword, delete, a suggested change) is applied as asked, with no failing test first. A comment that weighs something up gets develop's view as a reply, which ends with develop's own marker so the reviewer never reads it as your words. It shows you what changed and asks before pushing and replying to your comments. Each reply goes in its comment's thread and ends with an invisible marker so `/dev-work:review` can tell develop's replies from a person's. develop never resolves a thread, and it skips threads the reviewer has settled and the reviewer's round summaries, reading a settled thread again only when you've replied in it. A revision with only polish suggestions left ends `ready_to_merge`. If you have the branch checked out somewhere at the time, it asks you to switch away first. A worktree dev-work left behind, from an older version or an interrupted run, is removed for you as long as it holds no uncommitted changes.
 - **If a run failed or was interrupted,** resume the session that ran it and run the command again: completed steps aren't redone. A failed run that can't be resumed is re-planned on the same branch, not rebuilt on a new one.
 - **If a run paused with a question,** its question is asked in the develop session. You answer there, develop records the answer in the design's decision log and re-plans on the same branch, keeping the tasks that still hold. You can instead rework the design with `/dev-work:design` and run develop again. A revision can pause the same way, with a ⏸ message. Your answer is recorded, and the revision runs again on the same branch with the same feedback; nothing already pushed is rewritten.
-- **After you merge,** it lists the backlog items the log recorded as not fixed, asks which to keep as todos, and retires the todo. The branch is kept.
+- **After you merge,** it lists the backlog items the log recorded as not fixed, asks which to keep as todos, retires the todo and saves the thread's session. The branch is kept. If you closed the pull request without merging, it asks whether to retire or park the todo, then saves the session.
 
 While a run is building, the plan it's working from is in the worktree at `.dev-work/implementation-plan.md`; when the run ends it's copied next to the design as `implementation-plan.md`. A re-plan keeps the superseded plan as `implementation-plan-<n>.md`.
 
