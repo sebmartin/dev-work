@@ -784,6 +784,17 @@ test('a blocked finding the round re-review raises cannot leave the loop on a re
   assert.equal(result.status, 'done', JSON.stringify(result).slice(0, 300))
   assert.match(calls.find(c => c.key === key('Revision 2', 'fix r2')).prompt, /came from a re-review of your own changes/)
 })
+test('a revision lets its fixer decline a raised re-review finding with a reply', async () => {
+  let n = 0
+  const { prompt } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), {
+    're-review': p => n++ === 0
+      ? { results: [{ id: 'PR2-1', addressed: true, evidence: 'x.js:1' }], new_findings: [F({ id: 'PR2R1-1', text: 'blocked-again' })],
+        out_of_scope: [F({ id: 'PR2R1-2', severity: 'low', likelihood: 'likely', text: 'n.js:1 raised-again' })] }
+      : defaults['re-review'](p) })
+  const p = prompt(key('Revision 2', 'fix r2'))
+  assert.match(p, /## Raised Threads[\s\S]*PR2R1-2[\s\S]*n\.js:1 raised-again/)
+  assert.match(p, /answer each blocked one change\. For a raised one, answer change when you fixed it, or reply with the reason when you decline it\./)
+})
 test('a blocked finding the round re-review raised and nobody fixed goes to the arbiter at the cap', async () => {
   const { calls, result } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), {
     're-review': () => ({ results: [{ id: 'PR2-1', addressed: true, evidence: 'x.js:1' }, { id: 'PR2R1-1', addressed: false, evidence: '' }], new_findings: [F({ id: 'PR2R1-1', text: 'regression' })], out_of_scope: [] }),
