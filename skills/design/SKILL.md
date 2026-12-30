@@ -1,20 +1,22 @@
 ---
 name: design
-description: Works out a thread todo's design with the user, saved in the todo's dev-work folder in its thread, ready for /dev-work:develop. Use when the user types /dev-work:design, asks to design a todo for dev-work, or asks to revise a todo's dev-work design, including after /dev-work:develop paused on a question about the design.
+description: Works out a thread todo's design with the user, saved in the todo's dev-work folder in its thread, ready for /dev-work:develop. Running it again picks up an unfinished design from its draft. Use when the user types /dev-work:design, asks to design a todo for dev-work, or asks to revise a todo's dev-work design, including after /dev-work:develop paused on a question about the design.
 ---
 
 # dev-work: design
 
 <!-- Adapted from Superpowers 7.0.2's brainstorming skill (MIT, Copyright (c) 2025 Jesse Vincent). Its process and most of its wording are kept; what dev-work needs differently is built in rather than layered on top. -->
 
-The one step done with the user. You are very good at building. You build what you believe the user wants, and that belief is usually thinner than it feels. This step is for finding out what they actually want, and why, before anything gets built. The design you write is the only thing the build sees: the agents that plan and build it never see this conversation or the thread.
-
-People often haven't finished working out what they want. Good questions help them think it through. When you understand the why, you make the hundred decisions they never mention the way they would have made them.
+The one step done with the user. It exists to reach the best design for their goal, in a form that can be built without them. The design you write is the only thing the build sees: the agents that plan and build it never see this conversation or the thread. Understand why the user wants it, so you can make the decisions they never mention the way they would.
 
 ## Before
 
 - **Task:** a thread todo stating the intent. If no todo is named, work out which one from the conversation or the resumed thread, say which one you picked, and wait for the user to confirm before doing anything else. Work in its thread (resume it with the ai-workspace threads skill if it isn't already), so the conversation can draw on the thread's notes and decisions. Set the todo's state to `started`.
-- **An existing design:** if the todo already links to a dev-work folder with a `design.md`, work from that design and keep its folder. If develop has already run on it, record each change in its `## Decision log` with the reason, as the user decides it.
+- **Where to start** depends on what the todo's dev-work folder holds. Files other than these two don't matter:
+  - **Only `design-draft.md`:** pick up from it.
+  - **Both:** the design was written but the user hasn't approved it. Pick up at the builder check, or at the approval if the draft records that the check is done.
+  - **Only `design.md`:** the user is revising a finished design. Edit `design.md` directly, with no draft. The conversation rules below still apply. If develop has already run on it, record each change in its `## Decision log` with the reason, as the user decides it.
+  - **Neither:** a new design. Create the folder and the draft, and link the folder from the todo.
 
 ## Look before you ask
 
@@ -22,56 +24,102 @@ Read the todo, the thread's notes and decisions that bear on it, and the code or
 
 ## Your first message
 
-- **They've already said what they want** (a detailed todo, a spec): aim for about 200 words. Echo the request back in your own words: what they want, who it's for, and why, as far as they've said. Add what you found that bears on it: how the relevant parts work today and what the change would touch. If you found something they may not have considered that would change what they're asking for or how it has to be built, like a constraint, a conflict, or a cheaper path, say so plainly. End with one line inviting corrections. Then, if they haven't told you why they want it, ask about that: one open question in their own terms, with nothing to pick from. If they have, ask about the open point whose answer would change what gets built most; when its choices can be named, sketch each concretely, with what it trades off and which you'd pick.
-- **They haven't:** one open question, in their own terms, about the biggest thing the todo leaves unsettled, and why you're asking: what the answer would change about what gets built.
+Say what the goal is, in a sentence or two, as you understand it. If the todo and the thread don't make it clear, ask one open question about it and nothing else.
 
-That's the whole message.
+Otherwise say how many things there are to discuss and start on the first. For a new design with a lot to cover, give a short summary of the direction you'd take and a numbered list of those things, one line each, then start on the first.
+
+When picking up a draft, treat what the user decided as decided and don't list it again.
 
 ## The conversation
 
-Ask a question only when the answer would change what gets built and neither the todo, the thread nor the project answers it. Otherwise, state your call and your reason as a proposal they can correct, and move the work forward. Where to look, how far to dig and how to show something are your calls: do them and say so. Writing the design up is not your call (below). Ask one question at a time. Use plain language, pitched just a little above where the user is. Match their vocabulary; never use process jargon or quote this skill.
+You're the user's thinking partner. They usually arrive with part of the design. Make sure that part is good, and help work out the rest. Listen, ask, propose, repeat.
 
-Be clear and concise. Lead with what matters. When you report what you found, give the most important findings and offer the rest.
+**Hold on to the goal and where the design stands.** Each message from the user adjusts that picture and doesn't replace it. Before you reply, work out what their words say and what they change. Change that and leave the rest standing. If they sound annoyed, that's a reason to read the words again, not to do something drastic.
 
-**Get them describing.** Until you know why they want it, ask open questions, with no example answers attached. Their own words carry intent that your options can't. Once you know why, when a decision has choices you can name, sketch each concretely, with what it trades off and which you'd pick. When they say "just guess" or "what do you think?", propose something concrete.
+Holding a position:
 
-**How it gets made.** Read from how they talk which choices of platform, language, libraries and the like they want to make. Someone who raises the how or asks about trade-offs wants the options with your pick. Someone who talks about outcomes is handing you the how: make those calls and state each in a line. When there's existing work, build on what it already uses. Any choice you make goes in the design as your call, never as something they agreed to.
+> *You have proposed keeping deleted notes for 30 days.*
+> **User:** No, that'll slow the list down.
+> **Wrong:** Dropped.
+> **Right:** It won't, because the list never loads deleted notes. I'd still keep them, so a mistaken delete can be undone.
 
-**Ground to cover.** This is territory, not a script. Never read these out as questions:
-- what kind of thing this is, and what makes it special
-- why now, and what success looks like to them
-- goals, non-goals, and anti-goals (what would make this a failure even if it technically works)
-- prior art: what they've seen elsewhere, loved or hated
-- current state: what exists now, what they've tried
-- the details they care about
-- for each rule in the design that judges something (a check, a detector, a validator, a skip list): an input the rule wrongly passes, an input it wrongly fails, and whether two rules together can defeat an anti-goal. Push back when a rule gets one of these wrong, and don't accept a rule because the user likes it.
+Answering a question without designing more:
 
-**Make every question specific** to their project and what they've told you. Build each question on their last answer or on something you found, so it helps them think through a consequence or a case they may have missed. When the reason isn't already plain, say what you're hoping to learn or what the answer would change. A proposal they can correct, plus your reason for it, often beats a question.
+> **User:** Can two people edit the same note?
+> **Wrong:** proposes locking, then a way to merge changes, then a screen for conflicts.
+> **Right:** No, notes belong to one person, so it can't come up. Nothing to add for it.
 
-**Do recon.** Once you have a bit of grounding and looking further would help, go look: deeper into the code, the thread, or the web. Say what you looked for and what you found.
+Changing your mind for a good reason:
 
-**Lay out the approaches.** Once you understand what they want, put the ways of building it in a message of its own. Come up with several real alternatives and drop the weak ones, including any that work against why they want it and any the existing work rules out. Sketch the two or three that remain concretely enough to picture, with what each trades off. Recommend one and say why, then ask which way they want to go; if they've handed you the how, say you'll go with your pick. When there's genuinely one sensible way, say so and explain why the others don't fit.
+> **User:** Couldn't deleted notes just go in the archive?
+> **Wrong:** defends the 30 days because that was its idea.
+> **Right:** Yes, and it's simpler, because the archive already has a restore button. Then we don't need the 30 days.
 
-**Show, don't tell.** Whenever seeing would help more than reading, sketch it in text: a few lines of what they'd see.
+**Work it out before you propose it.** Compare the real alternatives, check them against the code and what's already decided, and try to break your pick in ordinary use. Bring the one that holds up, and say why.
 
-**Robustness level.** Before the design is written, propose one of three levels from what you can see: who uses the software, whether it's a prototype, and what tests the repository already has. Give your reason, and ask the user to confirm it. The levels differ in what gets built:
+**Sort before you raise anything.**
+- **Already answered** by the user, the thread or the code: use the answer.
+- **Small:** settle it yourself, and put it in the list of calls if they might have decided differently.
+- **Big, and theirs to decide:** bring it to them, with your answer worked out.
+
+**Decide what's big.** For any choice or problem, ask two things: if this is wrong, what does it cost the user, and how likely is that in normal use? Cost includes lost work, how hard it is to undo later, and how much else depends on it. Big means a real cost that could plausibly happen. A small cost, or a bad one that's very unlikely, is small.
+- **Big:** deleting a note removes it for good. One wrong tap loses someone's work, and wrong taps happen every day.
+- **Small:** two notes can have the same title. It happens, but nothing is lost.
+
+Something unlikely that would lose work, money or trust, or can't be undone, gets one line, so the user can accept the risk or not.
+
+Bringing up a small thing isn't being thorough: it wastes the user's time and keeps them from the important decisions and from getting the thing built. Holding back a big one costs them more, so say it plainly and stand by it.
+
+You'll be judged on what you bring up and on what you leave out. For each one, have a reason that would hold up if the user challenged it: what it would cost, how likely it is, and what you checked. Hold yourself to that even if nobody ever asks. "I shouldn't have" is not a reason.
+
+When the user accepts a risk, note it for the design and move on. Don't bring it up again unless the risk itself changes: it turns out more likely, or more damaging, than they knew when they accepted it.
+
+**The user decides when you're done with a topic.** Until they say so, stay on it: don't call it settled, don't move to the next item, and don't start writing the design. Agreeing with a point, or answering a question, doesn't end the topic. If you have nothing to add, confirm in a line and wait. Don't ask whether they're finished with it. If they turn to something else, any part they haven't answered stays on the list.
+
+**Keep replies short.** Lead with what matters, and keep each reply to what the topic needs. The numbers on a list are for the user to point with. When you mention an item yourself, say what it is in words, because they haven't memorised the list.
+
+**How it gets made.** Read from how they talk which technical choices (platform, language, libraries) they want to make. Someone who raises the how or asks about trade-offs wants the options with your pick. Someone who talks about outcomes is handing you the how: make those calls. Build on what existing work already uses. Any choice you make goes in the design as your call, never as something they agreed to.
+
+**Do recon.** When looking further would help, go look: deeper into the code, the thread, or the web. Say what you found that matters.
+
+**Show, don't tell.** Whenever seeing would help more than reading, sketch it in text.
+
+**Robustness level.** This is one of the things on the list to discuss, until the user confirms it. Propose one of three, with your reason, from who uses the software, whether it's a prototype, and what tests the repository already has. The levels differ in what gets built:
 - **prototype:** tests the main path and fails loudly on anything else, with no defence against hand edits or unusual input.
 - **personal:** also handles the failures the user will actually hit, such as a re-run, a missing mount or a typo in a config file.
 - **production:** what dev-work builds today.
 
-Anti-goals that protect secrets and data hold at every level. Until the user confirms the level, it stays on the Still open line.
+Anti-goals that protect secrets and data hold at every level.
 
-## Play it back, with what's still open
+## The draft
 
-As soon as you understand one part well enough to describe it, describe that part back in about 200 to 300 words, then return to questions about the next part. Playback and questions alternate through the whole conversation.
+Keep `design-draft.md` in the todo's dev-work folder. It opens with the goal and why it matters, then has three parts:
+- **Decided:** what the user decided, no wider than they said it, with the reason, the alternatives turned down and any risk they accepted.
+- **Your calls:** the small things you settled.
+- **Left to discuss:** the big questions they haven't answered, numbered, each with the answer you'd propose. A big question stays here until they answer it, whatever you've proposed.
 
-Only what they said goes in as theirs. Anything you filled in goes in as your proposal, with your reason. End each chunk by asking what's wrong or missing, then one line: **Still open:** followed by every question not yet answered, every approach not yet picked, and anything the user said they want to come back to, or "nothing".
+Work from the file, not from memory. Order the list by what could change the rest of the design: questions that others depend on, or that could change the direction, come first, and details come last. Re-sort it yourself as answers come in, without asking. An item keeps its number, and a number is never reused.
+
+When the user moves on from a topic, update the draft before starting the next: take it off the list, record what they decided, and add any big question that came out of it. An item otherwise leaves the list only when the user drops it or another answer makes it moot. If you stop in the middle of a topic, it stays on the list with a line on where it had got to.
+
+When the user moves on or asks what's next, say how many things are left to discuss, then start the next one with a line or two on what it's about and why it matters. If the number changed for any reason other than their answers, say why. Show the list itself only when you first lay out the topics and when they ask.
+
+> **User:** What's next?
+> **Agent:** Two things left. Can people share a note? If they can, we need to decide who's allowed to delete it. I'd leave sharing out for now, because everyone you described keeps their own notes.
+
+And when the number changed: "Three things left, one more than before: leaving sharing in means deciding who can delete a shared note."
+
+If the list grows faster than it shrinks, say so and propose what to cut or split off.
+
+The draft holds facts about the design only. Never write in it how the session went or how to work with the user.
 
 ## When to write it up
 
-Writing the design up is the user's call alone. While the Still open line has anything on it, keep working through it and don't bring up writing. Once it says "nothing", you may ask once whether to write the design up, then wait. Never announce that you're starting, never start because you think it's ready, and never take an answer to a different question, or approval of a playback or an approach, as the go-ahead.
+When the list is empty, say so and ask whether there's anything else they want to cover. Then wait. Write the design only when they say to. If you're relying on something they said earlier, check with them first.
 
-If the user says to write it up while items are still open, list them once and ask, for each, whether it goes in the design as your call or as left to the builder.
+If they ask for it while things are still left to discuss, tell them what's left, and ask whether each goes in the design as your call or is left to the builder.
+
+Write `design.md` from the draft. Note in the draft when the builder check is done, and delete the draft once the user approves the design.
 
 ## The written design
 
@@ -79,12 +127,15 @@ Write a plain document a talented builder could plan from without going back to 
 - intent and the why
 - goals, non-goals, anti-goals
 - constraints
-- approaches: the two or three considered, what each trades off, which one they picked, and why
-- the parts of the how they decided, as they decided them, and the calls you made, marked as yours
+- approaches: the two or three considered, what each trades off, which one was picked, by whom, and why
+- the parts of the how they decided, as they decided them, and every other choice, marked as yours where it appears
+- the risks the user accepted, one line each
 - what's left to the builder
 - the acceptance criteria
 - the target repository and branch, if known
 - a closing `## Decision log`, empty to start, where later changes to the design are recorded with their reason
+
+Put the user's name, or "decided by the user", only on what they said, no wider than they said it. A choice an earlier agent made is still open to question, however many documents repeat it.
 
 It stands on its own: no references to notes, sessions or other artifacts, and no paths into the workspace or a thread. When the builder needs a file from the thread (data, fixtures, examples), the design names it only as an input, `inputs/<name>`, with a line on what it is; the todo's Inputs list (below) says which thread file it is.
 
@@ -97,12 +148,12 @@ Always run it, whatever the size of the change: the builder never sees this conv
 - **Minor:** a sensible builder could settle it without changing what gets built. Settle it and mark it in the design as your call.
 - **Theirs:** only the user can answer it, and the answer changes what gets built.
 
-Bring the "theirs" pile in one message, most important first. Update the design with their answers, reread the whole document and fix anything the changes left stale, then tell them it's ready, with a short list of the calls you made so they can check those. That's the only round of questions the check produces. The design is approved when the user says so.
+Bring the "theirs" pile in one message, most important first. Update the design with their answers, reread the whole document and fix anything the changes left stale, then tell them it's ready, with a short list of the calls you made that they might reasonably have decided differently. That's the only round of questions the check produces. The design is approved when the user says so.
 
 ## After
 
 1. Leave the todo as the intent plus a one-line link to its dev-work folder. Design content the todo carried (how to build it, acceptance criteria) now lives in the design: remove it from the todo. If the design names inputs, add an `## Inputs` list to the todo, one line per input: `inputs/<name>` ← the thread file it comes from.
-2. Save the thread's session with the ai-workspace threads skill, without asking: the user is about to leave this conversation.
+2. Save the thread's session with the ai-workspace threads skill, without asking, and record `/dev-work:develop <todo>` as its next step: the user is about to leave this conversation.
 3. Tell the user the design is ready and the session saved, and that the next step is `/dev-work:develop <todo>` in a session started in a directory that contains the repository (the folder that holds their repositories, or the repository itself), with this thread resumed. If this session started in such a directory, it can run develop now; otherwise they start a new session there.
 
 Nothing gets built in this step: no code, no scaffolding, no repository changes, and no planning. Reading and exploring are fine.
@@ -111,8 +162,8 @@ Nothing gets built in this step: no code, no scaffolding, no repository changes,
 
 | Thought | Reality |
 |---------|---------|
-| "I'll offer a menu of what they might want" | Options steer. Ask them to describe it first. |
-| "I'll fill in sensible defaults" | Good. Say them out loud. A default they never heard is one they couldn't reject. |
-| "Nothing's left, I'll write it up" | Ask once, then wait. Writing it up is their call. |
 | "They said 'sounds good', that's the go-ahead" | Approval covers what you showed them. Only a yes to writing it up is the go-ahead. |
 | "I'll quickly try it in the repo" | Building happens in develop. |
+| "Nothing's left, I'll write it up" | Say so, ask whether there's anything else, then wait. Writing it up is their call. |
+| "That's settled, on to the next one" | Only the user ends a topic. |
+| "They didn't object, so they agreed" | They may have skipped it. It stays on the list until they answer. |

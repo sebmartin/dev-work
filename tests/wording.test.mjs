@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
 const SKILL = read('skills/develop/SKILL.md'), README = read('README.md')
+const DESIGN = read('skills/design/SKILL.md')
 test('develop says revision for its own turn on feedback', () => {
   for (const [name, text] of [['SKILL', SKILL], ['README', README]]) {
     assert.doesNotMatch(text, /review round <n>|dev-work:develop round=|Paused in review round|paused review round/i, name)
@@ -15,3 +16,25 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(README, /### Rounds/)
 })
 test('the plugin version is 0.6.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.6.0') })
+test('design is a thinking partner, with its examples', () => {
+  assert.match(DESIGN, /You're the user's thinking partner/)
+  assert.equal(DESIGN.match(/\*\*Right:\*\*/g)?.length, 3)
+  assert.match(DESIGN, /\*\*Big:\*\* deleting a note removes it for good/)
+  assert.match(DESIGN, /\*\*Small:\*\* two notes can have the same title/)
+})
+test('design has no interview or playback left', () => {
+  assert.doesNotMatch(DESIGN, /still open line|\*\*still open|play it back|playback|ground to cover|get them describing|lay out the approaches|wrongly (passes|fails)|often beats a question/i)
+})
+test('design says where to start for each state of the folder', () => {
+  assert.match(DESIGN, /Files other than these two don't matter/)
+  assert.match(DESIGN, /\*\*Only `design-draft\.md`:\*\* pick up from it/)
+  assert.match(DESIGN, /\*\*Both:\*\* .*hasn't approved it.*builder check.*approval/)
+  assert.match(DESIGN, /\*\*Only `design\.md`:\*\* .*with no draft.*`## Decision log`/)
+  assert.match(DESIGN, /\*\*Neither:\*\* a new design/)
+  assert.match(DESIGN, /delete the draft once the user approves the design/)
+})
+test('the user ends each topic and asks for the design', () => {
+  assert.match(DESIGN, /The user decides when you're done with a topic/)
+  assert.match(DESIGN, /Write the design only when they say to/)
+  assert.match(DESIGN, /Show the list itself only when you first lay out the topics and when they ask/)
+})
