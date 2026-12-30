@@ -52,3 +52,11 @@ test('develop saves the session when it closes a todo, and at no other time', ()
   assert.match(close, /retired or parked, save the thread's session with the ai-workspace threads skill, without asking/)
   assert.match(close, /keep what that save recorded and add to it/)
 })
+test('develop does not build a design that still has its draft', () => {
+  const task = SKILL.split('\n').find(l => l.startsWith('- **Task:**'))
+  assert.match(task, /`design-draft\.md`.*hasn't approved.*stop.*`\/dev-work:design`/)
+})
+test('design deletes the draft among the steps taken at approval', () => {
+  const after = DESIGN.split('\n## After\n')[1].split('\n## ')[0]
+  assert.match(after, /Delete `design-draft\.md`/)
+})

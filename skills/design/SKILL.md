@@ -152,7 +152,7 @@ Bring the "theirs" pile in one message, most important first. Update the design 
 
 ## After
 
-1. Leave the todo as the intent plus a one-line link to its dev-work folder. Design content the todo carried (how to build it, acceptance criteria) now lives in the design: remove it from the todo. If the design names inputs, add an `## Inputs` list to the todo, one line per input: `inputs/<name>` ← the thread file it comes from.
+1. Delete `design-draft.md`. Leave the todo as the intent plus a one-line link to its dev-work folder. Design content the todo carried (how to build it, acceptance criteria) now lives in the design: remove it from the todo. If the design names inputs, add an `## Inputs` list to the todo, one line per input: `inputs/<name>` ← the thread file it comes from.
 2. Save the thread's session with the ai-workspace threads skill, without asking, and record `/dev-work:develop <todo>` as its next step: the user is about to leave this conversation.
 3. Tell the user the design is ready and the session saved, and that the next step is `/dev-work:develop <todo>` in a session started in a directory that contains the repository (the folder that holds their repositories, or the repository itself), with this thread resumed. If this session started in such a directory, it can run develop now; otherwise they start a new session there.
 
