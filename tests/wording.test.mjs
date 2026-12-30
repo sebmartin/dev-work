@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
 const SKILL = read('skills/develop/SKILL.md'), README = read('README.md')
@@ -62,4 +65,24 @@ test("develop's three launch forms pass exactly the design's arguments", () => {
   assert.match(SKILL, /- `files`: `\{ design, pr_template \}`, each `\{ path, hash \}`\.\n- `robustness`: [^\n]*\n- `base`: /)
   assert.ok(SKILL.includes('{ files: { design, pr_template, previous_plan, decision? }, robustness, base: <the commit on the log\'s Base line>, replan: { source, tasks, rulings, backlog, rerouted, open_findings, head } }'))
   assert.ok(SKILL.includes('{ files: { design, pr_body }, robustness, base, feedback: '))
+})
+
+test("a re-plan's decision grep takes an entry with quotes and shell characters as written", () => {
+  const block = SKILL.match(/```\n( *grep -xF [\s\S]*?)\n *```/)?.[1].replace(/^ {3}/gm, '')
+  assert.ok(block, 'no grep block')
+  const entry = "- 2026-12-30, the user's decision: keep \"$HOME\" and `id`?: yes \\ no"
+  const dir = mkdtempSync(join(tmpdir(), 'replan-'))
+  try {
+    writeFileSync(join(dir, 'design.md'), `## Decision log\n${entry}\n- another entry\n`)
+    const run = e => execFileSync('bash', ['-c', block.replaceAll('<loop folder>', dir).replace('<entry>', () => e)])
+    run(entry)
+    assert.equal(readFileSync(join(dir, 'replan-decision.md'), 'utf8'), `${entry}\n`)
+    assert.throws(() => run('- not in the design'))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+test('develop creates .dev-work before writing into it', () => {
+  const staging = SKILL.slice(SKILL.indexOf('## Staging the files'), SKILL.indexOf('## 3. Launch'))
+  assert.ok(staging.indexOf('mkdir -p .dev-work/inputs') > -1 && staging.indexOf('mkdir -p .dev-work/inputs') < staging.indexOf('cp <loop folder>'))
+  const step3 = SKILL.split('\n').find(l => l.startsWith('3. If an item would change'))
+  assert.ok(step3.indexOf('mkdir -p .dev-work') > -1 && step3.indexOf('mkdir -p .dev-work') < step3.indexOf('copy the design to the worktree'))
 })
