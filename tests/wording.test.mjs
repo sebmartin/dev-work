@@ -60,3 +60,12 @@ test('design deletes the draft among the steps taken at approval', () => {
   const after = DESIGN.split('\n## After\n')[1].split('\n## ')[0]
   assert.match(after, /Delete `design-draft\.md`/)
 })
+test('moving on from a topic leaves what the user has not answered on the list', () => {
+  const step = DESIGN.split('\n').find(l => l.startsWith('When the user moves on from a topic'))
+  assert.match(step, /take off the list only what they've answered/)
+  assert.doesNotMatch(step, /take it off the list/)
+})
+test('revising a finished design writes no draft at any later step', () => {
+  const draft = DESIGN.split('\n## The draft\n')[1].split('\n## ')[0]
+  assert.match(draft, /except when revising a finished design: then there is no draft, so skip every step, here or later, that writes in one/)
+})

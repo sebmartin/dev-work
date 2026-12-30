@@ -93,14 +93,14 @@ Anti-goals that protect secrets and data hold at every level.
 
 ## The draft
 
-Keep `design-draft.md` in the todo's dev-work folder. It opens with the goal and why it matters, then has three parts:
+Keep `design-draft.md` in the todo's dev-work folder, except when revising a finished design: then there is no draft, so skip every step, here or later, that writes in one. It opens with the goal and why it matters, then has three parts:
 - **Decided:** what the user decided, no wider than they said it, with the reason, the alternatives turned down and any risk they accepted.
 - **Your calls:** the small things you settled.
 - **Left to discuss:** the big questions they haven't answered, numbered, each with the answer you'd propose. A big question stays here until they answer it, whatever you've proposed.
 
 Work from the file, not from memory. Order the list by what could change the rest of the design: questions that others depend on, or that could change the direction, come first, and details come last. Re-sort it yourself as answers come in, without asking. An item keeps its number, and a number is never reused.
 
-When the user moves on from a topic, update the draft before starting the next: take it off the list, record what they decided, and add any big question that came out of it. An item otherwise leaves the list only when the user drops it or another answer makes it moot. If you stop in the middle of a topic, it stays on the list with a line on where it had got to.
+When the user moves on from a topic, update the draft before starting the next: record what they decided, take off the list only what they've answered, and add any big question that came out of it. An item otherwise leaves the list only when the user drops it or another answer makes it moot. If you stop in the middle of a topic, it stays on the list with a line on where it had got to.
 
 When the user moves on or asks what's next, say how many things are left to discuss, then start the next one with a line or two on what it's about and why it matters. If the number changed for any reason other than their answers, say why. Show the list itself only when you first lay out the topics and when they ask.
 
