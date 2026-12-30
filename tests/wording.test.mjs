@@ -53,6 +53,9 @@ test('a resume keeps the re-plan head and a paused revision keeps its declines f
   assert.doesNotMatch(SKILL, /a paused revision.s are not logged|holds them again/)
   for (const form of [/files: \{ design, pr_template, previous_plan, decision\? \}, robustness, run_tag/, /files: \{ design, pr_body \}, robustness, run_tag/]) assert.match(SKILL, form)
 })
+test("a paused revision's backlog is logged when it pauses", () => {
+  assert.match(SKILL, /A paused revision's result has them too, including the findings still open when it paused: add them when the revision pauses, so the log holds them while the question is open, and don't add them again after the re-run\./)
+})
 test('the resume passes the re-plan arguments saved at launch, and planned-design.md is written after staging', () => {
   assert.match(SKILL, /replan-args\.json/)
   assert.match(SKILL, /Once \*\*Staging the files\*\* has succeeded and just before launching, remove the loop folder's `implementation-plan\.md` and copy the design to the loop folder as `planned-design\.md`/)
