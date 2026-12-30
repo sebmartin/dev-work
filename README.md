@@ -97,7 +97,7 @@ You review the pull request and merge it yourself. The pull request holds the fu
 A finding states a failure: what goes wrong, and for whom. It has a kind (`defect`, `completeness`, `robustness` or `maintainability`), a severity (`high`, `medium` or `low`) and a likelihood (`likely`, `plausible` or `remote`). It never carries a fix or a prescribed change. Code, not an agent, turns these into one of five dispositions:
 
 - **blocked**: the author has to deal with it before the PR is ready. It counts towards the verdict.
-- **raised**: the reviewer expects a fix. The author fixes it or declines with a reason. It is not verified and never blocks. In a build, a decline is recorded in the pull request description under "Raised and declined" and in the develop log's Not fixed list.
+- **raised**: the reviewer expects a fix. The author fixes it or declines with a reason. It is not verified and never blocks.
 - **polish**: a small improvement offered as a GitHub suggestion. It is never counted and never blocks. If it is declined, it is settled.
 - **backlog**: kept for later and never blocking. A review lists it in the review summary under a collapsed `For later (n)` part. A build counts it on the report's `For later` line and records it on the develop log's Not fixed list, and from there you can keep it as a todo.
 - **drop**: discarded.
