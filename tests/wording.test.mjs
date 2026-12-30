@@ -41,3 +41,9 @@ test('the user ends each topic and asks for the design', () => {
 test('the builder check is not done while its questions are unanswered', () => {
   assert.match(DESIGN, /check is done once `design\.md` holds .*their answers to .*questions.*runs the check again/)
 })
+test('develop saves the session when it closes a todo, and at no other time', () => {
+  assert.equal(SKILL.match(/save the thread's session/gi)?.length, 1)
+  const close = SKILL.split('\n').find(l => l.startsWith('**Close**'))
+  assert.match(close, /retired or parked, save the thread's session with the ai-workspace threads skill, without asking/)
+  assert.match(close, /keep what that save recorded and add to it/)
+})
