@@ -233,8 +233,10 @@ const fmt = fs => fs.map(f => {
 // The replacement is fenced past any run of backticks in it, so it reaches the implementer exactly.
 const fenced = text => { const f = '`'.repeat(Math.max(3, ...(String(text).match(/`+/g) || []).map(r => r.length + 1))); return `${f}\n${text}\n${f}` }
 const polishLines = ps => ps.map(p => `- Polish ${p.file}:${p.line}: replace that line with exactly:\n${fenced(p.text)}`).join('\n')
+// Every agent given raised findings gets this rule: a fix is the default, and a decline needs a reason that would hold up.
+const RAISED_RULE = `Fix each raised finding now: you are already changing this code, so a small fix costs little now and a whole review cycle later. Decline one only with a reason that would hold up if the user challenged it: what the fix would cost, how likely the problem is in ordinary use, and what you checked. Hold yourself to that even if nobody reads your report. "It can be done later" or "it could be a follow-up todo" is not a reason: if it isn't worth doing now, it isn't worth doing later.`
 const unreviewed = ({ raised, polish }) => !(raised.length || polish.length) ? ''
-  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}`
+  : `Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n${[fmt(raised), polishLines(polish)].filter(Boolean).join('\n')}${raised.length ? `\n${RAISED_RULE}` : ''}`
 const same = (a, b) => !!a && !!b && a === b
 
 const rulings = []
@@ -857,7 +859,7 @@ For each of these, write a test that reproduces the failure before fixing. If yo
 
 ${fmt(extra.raised.filter(f => f.disposition !== 'edit'))}
 
-For each of these the default is a fix, answered change. Decline one only with a reason, answered reply. These are not re-reviewed.
+For each of these the default is a fix, answered change. ${RAISED_RULE} A decline is answered reply, with that reason. These are not re-reviewed.
 ` : ''}${extra.raised.filter(f => f.disposition === 'edit').length ? `
 ## Edits the User Asked For
 

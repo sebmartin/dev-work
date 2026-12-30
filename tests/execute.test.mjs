@@ -1079,3 +1079,32 @@ test("a revision's write-up replies to every thread it is given, as before", asy
   assert.match(w, /^For each item, write one reply of one or two lines/m); assert.doesNotMatch(w, /declined findings|for no other/)
   assert.deepEqual(result.replies.map(r => r.id), ['PR2-1', 'PR2-2'])
 })
+const RULE = [/Fix each raised finding now/, /what the fix would cost, how likely the problem is in ordinary use, and what you checked/,
+  /even if nobody reads your report/, /"It can be done later" or "it could be a follow-up todo" is not a reason/]
+const hasRule = (p, k) => { assert.ok(p, k); for (const re of RULE) assert.match(p, re, k) }
+const finalWith = findings => ({ 'final-review': () => ({ summary: 'S', ready: 'With fixes', findings, polish: [], pr_notes: [] }) })
+test('every agent given raised findings is told to fix them now and when a decline holds up', async () => {
+  const both = await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), quality_verdict: 'Needs fixes', findings: [F(), raisedT] }) })
+  hasRule(both.prompt(key(S1, 'fix r1')), 'task fix r1'); assert.doesNotMatch(both.prompt(key(S1, 're-review r1')), /Fix each raised finding now/)
+  hasRule((await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT] }) })).prompt(key(S1, 'raised')), 'task raised')
+  hasRule((await run(start, finalWith([F({ id: 'F-1' }), F({ id: 'F-2', severity: 'low', likelihood: 'likely' })]))).prompt(key('Final review', 'fix')), 'final fix')
+  hasRule((await run(start, finalWith([F({ id: 'F-2', severity: 'low', likelihood: 'likely' })]))).prompt(key('Final review', 'fix')), 'final fix, raised only')
+  const v = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }, { id: 'PR2-2', disposition: 'raised', text: 'r' }]),
+    { 're-review': p => ({ ...defaults['re-review'](p), out_of_scope: [F({ id: 'PR2-R1-1', severity: 'low', likelihood: 'likely' })] }) })
+  hasRule(v.prompt(key('Revision 2', 'fix r1')), 'revision fix r1'); hasRule(v.prompt(key('Revision 2', 'raised')), 'revision raised')
+})
+test("a revision's later fix round carries the rule for raised re-review findings", async () => {
+  let n = 0
+  const { prompt } = await run(round([{ id: 'PR2-1', disposition: 'blocked', text: 't' }]), { 're-review': p => n++ === 0
+    ? { results: [{ id: 'PR2-1', addressed: true, evidence: 'x.js:1' }], new_findings: [F({ id: 'PR2R1-1' })], out_of_scope: [F({ id: 'PR2R1-2', severity: 'low', likelihood: 'likely' })], pr_notes: [] }
+    : defaults['re-review'](p) })
+  const p = prompt(key('Revision 2', 'fix r2')); assert.match(p, /## Raised Threads[\s\S]*PR2R1-2/); hasRule(p, 'revision fix r2')
+})
+test('a polish-only block keeps its wording and carries no raised-findings rule', async () => {
+  const p = (await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), polish: [{ file: 'a.js', line: 1, text: 'x' }] }) })).prompt(key(S1, 'raised'))
+  assert.ok(p.includes('Fix each of these, or decline it with a reason in your report; these are not re-reviewed:\n- Polish a.js:1')); assert.doesNotMatch(p, /Fix each raised finding now/)
+})
+test('a block with raised findings and polish carries the rule once', async () => {
+  const p = (await run(start, { [key(S1, 'review')]: () => ({ ...defaultsReview(), findings: [raisedT], polish: [{ file: 'a.js', line: 1, text: 'x' }] }) })).prompt(key(S1, 'raised'))
+  assert.equal(p.split('Fix each raised finding now').length, 2); assert.match(p, /- Polish a\.js:1/); assert.match(p, /T1-2/)
+})
