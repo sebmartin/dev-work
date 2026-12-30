@@ -38,3 +38,6 @@ test('the user ends each topic and asks for the design', () => {
   assert.match(DESIGN, /Write the design only when they say to/)
   assert.match(DESIGN, /Show the list itself only when you first lay out the topics and when they ask/)
 })
+test('the builder check is not done while its questions are unanswered', () => {
+  assert.match(DESIGN, /check is done once `design\.md` holds .*their answers to .*questions.*runs the check again/)
+})

@@ -119,7 +119,7 @@ When the list is empty, say so and ask whether there's anything else they want t
 
 If they ask for it while things are still left to discuss, tell them what's left, and ask whether each goes in the design as your call or is left to the builder.
 
-Write `design.md` from the draft. Note in the draft when the builder check is done, and delete the draft once the user approves the design.
+Write `design.md` from the draft. Note in the draft when the builder check is done, and delete the draft once the user approves the design. The check is done once `design.md` holds what came out of it, including their answers to any questions it raised for them, so a session that stops before they answer runs the check again.
 
 ## The written design
 
