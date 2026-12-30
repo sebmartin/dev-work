@@ -18,7 +18,7 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(SKILL, /revision: <n>/)
   assert.match(README, /### Rounds/)
 })
-test('the plugin version is 0.7.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.7.0') })
+test('the plugin version is 0.8.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.8.0') })
 
 const WORKER = read('agents/worker.md')
 test('the worker never changes GitHub or a remote and returns what it produces', () => {
