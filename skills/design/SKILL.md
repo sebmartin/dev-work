@@ -11,7 +11,7 @@ The one step done with the user. It exists to reach the best design for their go
 
 ## Before
 
-- **Task:** a thread todo stating the intent. If no todo is named, work out which one from the conversation or the resumed thread, say which one you picked, and wait for the user to confirm before doing anything else. Work in its thread (resume it with the ai-workspace threads skill if it isn't already), so the conversation can draw on the thread's notes and decisions. Set the todo's state to `started`.
+- **Task:** a thread todo stating the intent. If no todo is named, take the one this conversation was most recently working on or discussing. If the conversation points to none, take the resumed thread's started todo when there is exactly one. Say which one you picked in one line and carry on without waiting for a confirmation. Ask only when neither settles it. Work in its thread (resume it with the ai-workspace threads skill if it isn't already), so the conversation can draw on the thread's notes and decisions. Set the todo's state to `started`.
 - **Where to start** depends on what the todo's dev-work folder holds. Files other than these two don't matter:
   - **Only `design-draft.md`:** pick up from it.
   - **Both:** the design was written but the user hasn't approved it. Pick up at the builder check, or at the approval if the draft records that the check is done.
