@@ -146,8 +146,9 @@ fi
 
 design=''
 if [ -f .dev-work/design.md ]; then design='.dev-work/design.md'; fi
-# The design's robustness level, the same rule as robustnessOf in the workflows: only a line of its own sets it, so
-# prose or backticks that quote the line never do. With no design, or no such line, it is production.
+# The design's robustness level, for the review workflow's snapshot. Only a line of its own sets it, so prose or
+# backticks that quote the line never do. With no design, or no such line, it is production. Execute does not read
+# the design for this: it takes the level as its robustness argument.
 robustness=$({ grep -m1 -oE '^Robustness:[[:space:]]*(prototype|personal|production)[[:space:]]*$' .dev-work/design.md 2>/dev/null || true; } \
   | sed -E 's/^Robustness:[[:space:]]*([a-z]+).*/\1/')
 robustness=${robustness:-production}
