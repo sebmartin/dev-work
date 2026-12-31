@@ -18,7 +18,20 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(SKILL, /revision: <n>/)
   assert.match(README, /### Rounds/)
 })
-test('the plugin version is 0.8.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.8.0') })
+test('the plugin version is 0.9.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.9.0') })
+test('develop publishes a revision without asking, after the privacy read', () => {
+  assert.doesNotMatch(SKILL, /ask whether to push|If they say yes: read the replies/)
+  assert.doesNotMatch(README, /asks before pushing|What changed, push\?/)
+  const step5 = SKILL.split('\n').find(l => l.startsWith('5. Publish the revision without asking.'))
+  assert.ok(step5, 'no publish step')
+  assert.match(step5, /if a commit message carries something private, stop before pushing and report it\. Then push,/)
+})
+test('develop and review without an argument pick up from context and carry on', () => {
+  for (const [name, text] of [['develop', SKILL], ['review', read('skills/review/SKILL.md')]]) {
+    assert.match(text, /in one line and carry on without waiting for a confirmation\. Ask only when/, name)
+  }
+  assert.doesNotMatch(SKILL, /wait for the user to confirm before doing anything else/)
+})
 
 const WORKER = read('agents/worker.md')
 test('the worker never changes GitHub or a remote and returns what it produces', () => {
