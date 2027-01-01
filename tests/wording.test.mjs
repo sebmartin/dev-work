@@ -18,7 +18,52 @@ test('develop says revision for its own turn on feedback', () => {
   assert.match(SKILL, /revision: <n>/)
   assert.match(README, /### Rounds/)
 })
-test('the plugin version is 0.8.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.8.0') })
+test('the plugin version is 0.9.0', () => { assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '0.9.0') })
+test('develop publishes a revision without asking, after the privacy read', () => {
+  assert.doesNotMatch(SKILL, /ask whether to push|If they say yes: read the replies/)
+  assert.doesNotMatch(README, /asks before pushing|What changed, push\?/)
+  const step5 = SKILL.split('\n').find(l => l.startsWith('5. Publish the revision without asking.'))
+  assert.ok(step5, 'no publish step')
+  assert.match(step5, /read the message of every commit the push would publish \(`git log origin\/<branch>\.\.HEAD`/)
+  assert.match(step5, /the replies and any new `pr_body` for anything private/)
+  assert.match(step5, /Fix the wording of a reply or the description yourself\./)
+  assert.match(step5, /If a commit message carries something private, stop before pushing and report which commit it is\./)
+  assert.ok(step5.indexOf('for anything private') < step5.indexOf('Otherwise push.'), 'the read comes before the push')
+})
+test('feedback stays open until its reply is posted, so a revision that was not pushed is taken up again', () => {
+  assert.match(SKILL, /\| Open PR with feedback not yet answered on the PR, including feedback a revision worked on but didn't push \| \*\*Iterate\*\*/)
+  const step1 = SKILL.split('\n').find(l => l.startsWith('1. **Read the threads, by markers only.**'))
+  assert.match(step1, /Feedback is answered once develop's reply to it is posted, so a revision that wasn't pushed answered nothing, and its feedback is collected again\./)
+  assert.match(step1, /If it is, answer reply and name the commit that fixes it, instead of disputing the finding\./)
+  const step5 = SKILL.split('\n').find(l => l.startsWith('5. Publish the revision without asking.'))
+  assert.match(step5, /If the push is rejected, stop and report why\. Whenever the revision stops here, post nothing/)
+  assert.ok(step5.indexOf('If the push is rejected') < step5.indexOf('post each reply'))
+  assert.doesNotMatch(SKILL, /Finish publishing|Revision <n> not pushed/)
+})
+test('a revision starts from the branch as it is on GitHub', () => {
+  const step1 = SKILL.split('\n').find(l => l.startsWith('1. **Read the threads, by markers only.**'))
+  assert.match(step1, /Run `git fetch origin <branch>` and `git merge origin\/<branch>`/)
+  assert.match(step1, /on a conflict, run `git merge --abort`, stop and report it/)
+})
+test('running develop again on an open PR follows the table, where a pause or a changed design comes before the feedback', () => {
+  assert.match(SKILL, /The table below decides: a changed design and a paused question each come before the feedback\./)
+  const at = s => { const i = SKILL.indexOf(s); assert.notEqual(i, -1, s); return i }
+  assert.ok(at('| The design changed since the last plan |') < at('| Open PR with feedback not yet answered'))
+  assert.ok(at('| Open PR whose last revision paused') < at('| Open PR with feedback not yet answered'))
+})
+test('design, develop and review without an argument pick up from context and carry on', () => {
+  for (const [name, text] of [['design', DESIGN], ['develop', SKILL], ['review', read('skills/review/SKILL.md')]]) {
+    assert.match(text, /in one line and carry on without waiting for a confirmation\. Ask only when/, name)
+  }
+  for (const text of [DESIGN, SKILL]) {
+    assert.doesNotMatch(text, /wait for the user to confirm before doing anything else/)
+    assert.match(text, /take the one this conversation was most recently working on or discussing/)
+    assert.match(text, /take the resumed thread's started todo when there is exactly one/)
+  }
+  const review = read('skills/review/SKILL.md')
+  assert.match(review, /take the one this conversation most recently reviewed or discussed\. Otherwise take the PR of the todo/)
+  assert.match(review, /Running review again on the same PR means the author has answered and it is ready for another round/)
+})
 
 const WORKER = read('agents/worker.md')
 test('the worker never changes GitHub or a remote and returns what it produces', () => {

@@ -9,9 +9,11 @@ You are the orchestrator. You do the parts that touch GitHub and the machine: ch
 
 `/dev-work:review <PR>` is run once per round. `<PR>` is a number or a URL. The repository is the one in the session's directory, or the URL's.
 
+When no PR is named, take the one this conversation most recently reviewed or discussed. Otherwise take the PR of the todo it was most recently discussing, or of the resumed thread's started todo when there is exactly one: the `PR:` line in the todo's loop-folder `log.md`, in that PR's repository. Say which PR you picked in one line and carry on without waiting for a confirmation. Ask only when none of these settles it. Running review again on the same PR means the author has answered and it is ready for another round: go on, and let the workflow say if nothing is new.
+
 ## Rules
 
-- **Ask nothing and wait for no one once started.** The command must run unchanged from a later loop. If something stops the run, report what happened, what was tried and what would fix it.
+- **Ask nothing and wait for no one once the PR is known.** The command must run unchanged from a later loop. If something stops the run, report what happened, what was tried and what would fix it.
 - **Use `gh` as it is,** with whatever account is active. Never use another account's token, even to read.
 - **Never write to the thread.** Nothing from a todo's thread goes on the PR or to an agent, other than the design in section 2.
 - **Agents get only what the workflow gives them.** `args` is exactly what `scripts/pr-snapshot.sh` prints. Never give an agent a path into a workspace or a thread.

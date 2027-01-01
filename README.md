@@ -70,9 +70,8 @@ sequenceDiagram
             O->>W: Launch a revision with your comments
             W->>W: Answer each thread, fix what is blocked, review the fix
             W-->>O: Changes and replies
-            O->>You: What changed, push?
-            You-->>O: Yes
             O->>G: Push, reply to each comment
+            O-->>You: What changed
         end
         You->>G: Merge
         You->>O: /dev-work:develop with the todo
@@ -169,7 +168,7 @@ Run the design step in a session with the todo's thread resumed. It can start an
 /dev-work:design <todo>
 ```
 
-If you leave out the todo, either command works out which one you mean from the conversation or the resumed thread, and waits for you to confirm before doing anything.
+If you leave out the todo, `/dev-work:design` and `/dev-work:develop` take the one you were most recently discussing, say which one they picked and carry on. They ask only when the conversation and the resumed thread don't settle it.
 
 Develop needs a session started in a directory that contains the repository: the folder that holds your repositories, or the repository itself. If the design session started there, run develop in it. Otherwise start a new session there and resume the thread first:
 
@@ -183,11 +182,11 @@ To review a pull request, run the review command in a session started in a direc
 /dev-work:review <PR number or URL>
 ```
 
-Run it again after the author pushes fixes or replies. Each run is one round. The run ends with a few fixed lines: the round and commit range, the verdict, what waits on fixes, what needs you, and the cost.
+Run it again after the author pushes fixes or replies. Each run is one round. If you leave out the PR, it takes the one you most recently reviewed or discussed, or the PR of the todo you were discussing, and asks only when it can't tell. The run ends with a few fixed lines: the round and commit range, the verdict, what waits on fixes, what needs you, and the cost.
 
 You can follow a develop run with `/workflows`. It ends with a pull request, with a question for you, or with a report explaining why it failed. Run the same command again later and develop picks up where the todo stands:
 
-- **After you review the pull request** and leave comments or ask for changes, develop answers each thread as a discussion: it fixes what is blocked on the same branch, has the fixes reviewed, and where it disagrees it says so with its reason instead of changing the code. A clear edit you ask for (reword, delete, a suggested change) is applied as asked, with no failing test first. A comment that weighs something up gets develop's view as a reply, which ends with develop's own marker so the reviewer never reads it as your words. It shows you what changed and asks before pushing and replying to your comments. Each reply goes in its comment's thread and ends with an invisible marker so `/dev-work:review` can tell develop's replies from a person's. develop never resolves a thread, and it skips threads the reviewer has settled and the reviewer's round summaries, reading a settled thread again only when you've replied in it. A revision with only polish suggestions left ends `ready_to_merge`. If you have the branch checked out somewhere at the time, it asks you to switch away first. A worktree dev-work left behind, from an older version or an interrupted run, is removed for you as long as it holds no uncommitted changes.
+- **After you review the pull request** and leave comments or ask for changes, develop answers each thread as a discussion: it fixes what is blocked on the same branch, has the fixes reviewed, and where it disagrees it says so with its reason instead of changing the code. A clear edit you ask for (reword, delete, a suggested change) is applied as asked, with no failing test first. A comment that weighs something up gets develop's view as a reply, which ends with develop's own marker so the reviewer never reads it as your words. It pushes and replies to your comments without asking, then reports what changed. It stops without replying if a commit message holds something private or GitHub rejects the push. The commits stay on the local branch, and once the cause is fixed, running the command again takes up the same comments and publishes them. Each reply goes in its comment's thread and ends with an invisible marker so `/dev-work:review` can tell develop's replies from a person's. develop never resolves a thread, and it skips threads the reviewer has settled and the reviewer's round summaries, reading a settled thread again only when you've replied in it. A revision with only polish suggestions left ends `ready_to_merge`. If you have the branch checked out somewhere at the time, it asks you to switch away first. A worktree dev-work left behind, from an older version or an interrupted run, is removed for you as long as it holds no uncommitted changes.
 - **If a run failed or was interrupted,** resume the session that ran it and run the command again: completed steps aren't redone. A failed run that can't be resumed is re-planned on the same branch, not rebuilt on a new one.
 - **If a run paused with a question,** its question is asked in the develop session. You answer there, develop records the answer in the design's decision log and re-plans on the same branch, keeping the tasks that still hold. You can instead rework the design with `/dev-work:design` and run develop again. A revision can pause the same way, with a ⏸ message. Your answer is recorded, and the revision runs again on the same branch with the same feedback; nothing already pushed is rewritten.
 - **After you merge,** it lists the backlog items the log recorded as not fixed, asks which to keep as todos, retires the todo and saves the thread's session. The branch is kept. If you closed the pull request without merging, it asks whether to retire or park the todo, then saves the session.
